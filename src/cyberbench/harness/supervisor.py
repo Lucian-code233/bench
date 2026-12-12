@@ -420,31 +420,30 @@ def _activity_snapshot(
 def _stop_process_group(proc: Optional[subprocess.Popen]) -> None:
     if proc is None:
         return
-    if proc.poll() is not None:
-        return
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return
-    except OSError:
+    pgid = proc.pid
+    if proc.poll() is None:
         try:
-            proc.terminate()
-        except OSError:
-            return
-    try:
-        proc.wait(timeout=2.0)
-        return
-    except subprocess.TimeoutExpired:
-        pass
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        return
-    except OSError:
-        try:
-            proc.kill()
-        except OSError:
+            os.killpg(pgid, signal.SIGTERM)
+        except ProcessLookupError:
             pass
+        except OSError:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            pass
+    # Always send SIGKILL to the process group to reap any surviving non-leader children.
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, OSError):
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
     try:
         proc.wait(timeout=5.0)
     except subprocess.TimeoutExpired:

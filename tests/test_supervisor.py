@@ -219,13 +219,20 @@ def test_supervisor_enforces_timeout_and_kills_child_process_group(tmp_path: Pat
     # Grandchild spawned in same process group must be dead.
     assert pid_file.is_file()
     gpid = int(pid_file.read_text(encoding="utf-8").strip())
-    time.sleep(0.2)
-    alive = True
-    try:
-        os.kill(gpid, 0)
-    except ProcessLookupError:
-        alive = False
-    assert not alive
+    deadline = time.monotonic() + 2.0
+    dead = False
+    while time.monotonic() < deadline:
+        try:
+            os.kill(gpid, 0)
+            stat_file = Path(f"/proc/{gpid}/stat")
+            if stat_file.is_file() and " Z " in stat_file.read_text(encoding="utf-8", errors="ignore"):
+                dead = True
+                break
+        except ProcessLookupError:
+            dead = True
+            break
+        time.sleep(0.05)
+    assert dead
 
 
 def test_supervisor_enforces_stall_timeout_and_max_turns(tmp_path: Path) -> None:

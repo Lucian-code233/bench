@@ -58,6 +58,50 @@ def test_build_run_command_preserve_entrypoint() -> None:
     assert "host.docker.internal:host-gateway" not in argv
     assert argv[-4:] == ["ctf/web3:v1", "/bin/bash", "-lc", "exec sleep infinity"]
 
+    # Custom bridge gateway IP is passed directly to --add-host
+    custom_net_backend = DockerBackend(
+        "ctf/web3:v1",
+        DockerConfig(network="docker_default"),
+        host_gateway_ip="172.16.1.1",
+    )
+    argv2 = custom_net_backend.build_run_command("cb-custom")
+    assert "host.docker.internal:172.16.1.1" in argv2
+
+
+def test_start_cleans_up_created_container_on_nonzero_rc(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        if cmd[1] == "run":
+            return subprocess.CompletedProcess(cmd, 125, stdout="", stderr="network error")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    backend = DockerBackend("ctf/img:v1", DockerConfig())
+    with pytest.raises(InfraError, match="docker run failed"):
+        backend.start()
+    assert len(calls) == 2
+    assert calls[1][:3] == ["docker", "rm", "-f"]
+
+
+def test_copy_to_as_root_normalizes_ownership(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    src = tmp_path / "sup.py"
+    src.write_text("print(1)\n", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    backend = DockerBackend("ctf/img:v1", DockerConfig(exec_user="agent"))
+    backend.container_id = "cid999"
+    backend.copy_to(src, "/run/cb-control/sup.py", as_root=True)
+    # mkdir -p -> docker cp -> chown -R -- 0:0
+    assert calls[1][:2] == ["docker", "cp"]
+    assert "chown -R -- 0:0" in calls[2][-1]
+
 
 def test_start_rejects_missing_host_mount(tmp_path: Path) -> None:
     backend = DockerBackend(

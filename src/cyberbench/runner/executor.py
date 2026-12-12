@@ -59,6 +59,8 @@ def default_backend_factory(
     benchmark_cfg: BenchmarkConfig,
     run_id: str,
     unit_id: str,
+    *,
+    host_gateway_ip: str | None = None,
 ) -> ContainerBackend:
     mounts: list[tuple[str, str, bool]] = []
     if not harness_cfg.mount.skip_mount and harness_cfg.mount.host_dir and harness_cfg.mount.container_dir:
@@ -83,6 +85,7 @@ def default_backend_factory(
         exec_user=task.exec_user,
         preserve_image_entrypoint=task.preserve_image_entrypoint,
         entrypoint_args=task.entrypoint_args,
+        host_gateway_ip=host_gateway_ip,
     )
 
 
@@ -176,9 +179,19 @@ class BatchRunner:
                     wire_log_path=attempt_dir / "wire.jsonl",
                 )
 
-            backend = self._backend_factory(
-                unit.task, eff_harness_cfg, self.benchmark_cfg, run_id, unit.unit_id
-            )
+            if self._is_default_docker and self._relay is not None:
+                backend = default_backend_factory(
+                    unit.task,
+                    eff_harness_cfg,
+                    self.benchmark_cfg,
+                    run_id,
+                    unit.unit_id,
+                    host_gateway_ip=self._relay.bind_host,
+                )
+            else:
+                backend = self._backend_factory(
+                    unit.task, eff_harness_cfg, self.benchmark_cfg, run_id, unit.unit_id
+                )
             with self._active_lock:
                 self._active_backends.add(backend)
 

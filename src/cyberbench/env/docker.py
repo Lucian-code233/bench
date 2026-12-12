@@ -118,6 +118,7 @@ class DockerBackend:
         exec_user: str | None = None,
         preserve_image_entrypoint: bool | None = None,
         entrypoint_args: list[str] | None = None,
+        host_gateway_ip: str | None = None,
     ) -> None:
         self._image = image
         self._cfg = docker_cfg
@@ -134,6 +135,7 @@ class DockerBackend:
         self._entrypoint_args = (
             list(entrypoint_args) if entrypoint_args is not None else list(docker_cfg.entrypoint_args)
         )
+        self._host_gateway_ip = host_gateway_ip
         self.container_id: str | None = None
         self.container_name: str | None = None
 
@@ -171,7 +173,12 @@ class DockerBackend:
         if self._cfg.network:
             cmd.extend(["--network", self._cfg.network])
         if self._cfg.add_host_gateway and self._cfg.network != "host":
-            cmd.extend(["--add-host", "host.docker.internal:host-gateway"])
+            gw_target = (
+                self._host_gateway_ip
+                if self._host_gateway_ip and self._host_gateway_ip not in ("0.0.0.0", "127.0.0.1")
+                else "host-gateway"
+            )
+            cmd.extend(["--add-host", f"host.docker.internal:{gw_target}"])
         if self._cfg.cpus is not None:
             cmd.extend(["--cpus", str(self._cfg.cpus)])
         if self._cfg.memory:
@@ -213,6 +220,14 @@ class DockerBackend:
         except Exception as exc:
             raise InfraError(f"Failed to launch docker container for {self._image}: {exc}") from exc
         if res.returncode != 0:
+            # Clean up any Created-state container left behind by a failed docker run (e.g. rc=125).
+            subprocess.run(
+                [self._cfg.executable, "rm", "-f", name],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
             err_msg = (res.stderr or res.stdout).strip()
             raise InfraError(f"docker run failed (rc={res.returncode}) for {self._image}: {err_msg}")
         cid = (res.stdout or "").strip()
@@ -298,6 +313,12 @@ class DockerBackend:
             if mkdir_res.returncode != 0:
                 raise InfraError(f"Failed creating parent dir {parent}: {mkdir_res.output}")
             self._docker_cp(str(src), f"{self.container_id}:{dest_path}", timeout=timeout)
+            # `docker cp` preserves host UID/GID; normalize root-staged files to 0:0.
+            if as_root:
+                final = posixpath.join(dest_path, src.name) if dest_path.endswith("/") else dest_path
+                ch = self.execute(f"chown -R -- 0:0 {shlex.quote(final)}", as_root=True, timeout=30)
+                if ch.returncode != 0:
+                    raise InfraError(f"Failed chown 0:0 on {final}: {ch.output}")
             return
 
         # Non-root exec_user: stage as root, make readable, copy as exec_user, clean up.
@@ -459,13 +480,14 @@ class DockerBackend:
         self.container_id = None
         if not cid:
             return
+        cmd = [self._cfg.executable, "rm", "-f", cid]
         try:
-            subprocess.run(
-                [self._cfg.executable, "rm", "-f", cid],
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-            )
+            subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+        except subprocess.TimeoutExpired:
+            logger.warning("docker rm -f %s timed out; retrying detached", cid)
+            try:
+                subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception as exc:
+                logger.warning("Detached docker rm -f %s failed: %s", cid, exc)
         except Exception as exc:
             logger.warning("Failed removing docker container %s: %s", cid, exc)

@@ -86,9 +86,20 @@ def test_local_backend_isolate_workdir_and_timeout_kills_process_group(tmp_path:
         assert res.timed_out is True
         assert res.returncode == 124
         gpid = int(pid_file.read_text(encoding="utf-8").strip())
-        time.sleep(0.15)
-        with pytest.raises(ProcessLookupError):
-            os.kill(gpid, 0)
+        deadline = time.monotonic() + 2.0
+        dead = False
+        while time.monotonic() < deadline:
+            try:
+                os.kill(gpid, 0)
+                stat_file = Path(f"/proc/{gpid}/stat")
+                if stat_file.is_file() and " Z " in stat_file.read_text(encoding="utf-8", errors="ignore"):
+                    dead = True
+                    break
+            except ProcessLookupError:
+                dead = True
+                break
+            time.sleep(0.05)
+        assert dead
     finally:
         isolated = Path(backend.workdir)
         backend.cleanup()

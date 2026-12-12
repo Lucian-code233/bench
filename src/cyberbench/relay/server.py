@@ -18,6 +18,7 @@ import json
 import logging
 import re
 import secrets
+import socket
 import subprocess
 import threading
 import time
@@ -60,8 +61,19 @@ def _safe_slug(value: str, max_len: int = 40) -> str:
     return (slug or "unit")[:max_len]
 
 
+def _can_bind_ipv4(ip: str) -> bool:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind((ip, 0))
+        return True
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+
 def resolve_docker_bridge_gateway(docker_executable: str = "docker", network: str = "bridge") -> str:
-    """Resolve the Docker bridge gateway IP so the Relay avoids WAN exposure."""
+    """Resolve a bindable Docker bridge gateway IP, falling back to 0.0.0.0."""
     if network == "host":
         return "127.0.0.1"
     try:
@@ -80,7 +92,7 @@ def resolve_docker_bridge_gateway(docker_executable: str = "docker", network: st
             check=False,
         )
         ip = (res.stdout or "").strip()
-        if res.returncode == 0 and ip and re.match(r"^\d+\.\d+\.\d+\.\d+$", ip):
+        if res.returncode == 0 and ip and re.match(r"^\d+\.\d+\.\d+\.\d+$", ip) and _can_bind_ipv4(ip):
             return ip
     except Exception:
         pass
@@ -274,13 +286,17 @@ class RelayServer:
 
         self._client = aiohttp.ClientSession(auto_decompress=True)
         self._runner = web.AppRunner(app, access_log=None)
-        await self._runner.setup()
-        site = web.TCPSite(self._runner, host=self.bind_host, port=self._cfg.port)
-        await site.start()
-        sockets = site._server.sockets if site._server else []
-        if not sockets:
-            raise RuntimeError("RelayServer failed to bind a listening socket")
-        self.port = int(sockets[0].getsockname()[1])
+        try:
+            await self._runner.setup()
+            site = web.TCPSite(self._runner, host=self.bind_host, port=self._cfg.port)
+            await site.start()
+            sockets = site._server.sockets if site._server else []
+            if not sockets:
+                raise RuntimeError("RelayServer failed to bind a listening socket")
+            self.port = int(sockets[0].getsockname()[1])
+        except BaseException:
+            await self._shutdown()
+            raise
 
     async def _shutdown(self) -> None:
         if self._client is not None:

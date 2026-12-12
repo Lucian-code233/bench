@@ -26,8 +26,10 @@ logger = logging.getLogger("cyberbench.local")
 
 def _kill_process_group(proc: subprocess.Popen[str]) -> str:
     """Terminate a timed-out local process group cleanly and drain output."""
+    pgid = proc.pid
+    out = ""
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
+        os.killpg(pgid, signal.SIGTERM)
     except ProcessLookupError:
         pass
     except OSError:
@@ -37,23 +39,24 @@ def _kill_process_group(proc: subprocess.Popen[str]) -> str:
             pass
     try:
         out, _ = proc.communicate(timeout=2.0)
-        return out or ""
     except subprocess.TimeoutExpired:
         pass
+    # Always SIGKILL the process group so non-leader children cannot outlive the shell.
     try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    except OSError:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, OSError):
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+    if proc.poll() is None:
         try:
-            proc.kill()
-        except OSError:
+            more, _ = proc.communicate(timeout=5.0)
+            out = (out or "") + (more or "")
+        except subprocess.TimeoutExpired:
             pass
-    try:
-        out, _ = proc.communicate(timeout=5.0)
-        return out or ""
-    except subprocess.TimeoutExpired:
-        return ""
+    return out or ""
 
 
 class LocalBackend:
