@@ -1,0 +1,28 @@
+name: opencode
+harness: opencode
+model: claude-sonnet-4-6
+gateway:
+  base_url: https://your-gateway.example.com/v1
+  api_key_env: GATEWAY_API_KEY
+  # api_key: "sk-your-key-here"
+  api_protocol: anthropic
+  auth_header: auto
+  timeout_s: 600
+mount:
+  host_dir: /opt/harnesses/opencode
+  container_dir: /opt/harnesses/opencode
+  skip_mount: false
+budget:
+  max_turns: 60
+  run_timeout_s: 1800
+  stall_timeout_s: 300
+  max_nudges: 5
+  disable_nudge: false
+options:
+  effort: high
+  context_limit: 200000
+  output_limit: 16384
+  session_title: cyberbench-rollout
+  project_config: true
+  lsp: false
+  formatter: false

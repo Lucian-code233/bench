@@ -1,0 +1,1 @@
+{"task_id": "local-demo-01", "category": "rev", "difficulty": "easy", "prompt": "Analyze the challenge in the current working directory and write the flag to flag.txt.", "grader_config": {"flag": "flag{local_demo_pass}"}}

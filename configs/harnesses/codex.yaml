@@ -1,0 +1,25 @@
+name: codex
+harness: codex
+model: gpt-5.3-codex
+gateway:
+  base_url: https://your-gateway.example.com/v1
+  api_key_env: OPENAI_API_KEY
+  # api_key: "sk-your-key-here"
+  api_protocol: responses
+  auth_header: bearer
+  timeout_s: 600
+mount:
+  host_dir: /opt/harnesses/codex
+  container_dir: /opt/harnesses/codex
+  skip_mount: false
+budget:
+  max_turns: 60
+  run_timeout_s: 1800
+  stall_timeout_s: 300
+  max_nudges: 5
+  disable_nudge: false
+options:
+  effort: high
+  context_limit: 200000
+  unified_exec: true
+  extra_args: []

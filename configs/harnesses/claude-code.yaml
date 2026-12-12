@@ -1,0 +1,30 @@
+name: claude-code
+harness: claude-code
+model: claude-sonnet-4-6
+gateway:
+  base_url: https://your-gateway.example.com
+  # Specify either inline api_key OR api_key_env (both are automatically scrubbed from artifacts/logs)
+  api_key_env: ANTHROPIC_API_KEY
+  # api_key: "sk-your-key-here"
+  api_protocol: anthropic
+  auth_header: auto
+  timeout_s: 600
+mount:
+  host_dir: /opt/harnesses/claude-code
+  container_dir: /opt/harnesses/claude-code
+  skip_mount: false
+budget:
+  max_turns: 60
+  run_timeout_s: 1800
+  stall_timeout_s: 300
+  max_nudges: 5
+  disable_nudge: false
+options:
+  effort: high
+  context_limit: 200000
+  output_limit: 16384
+  escape_leading_slash: true
+  disallowed_tools:
+    - WebSearch
+  extra_env:
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1"

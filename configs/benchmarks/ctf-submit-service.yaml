@@ -1,0 +1,50 @@
+benchmark: example-ctf-submit-service
+backend: docker
+env: submit_service
+dataset: ../datasets/example-ctf.jsonl
+
+docker:
+  exec_user: agent
+  workdir: /home/agent/workspace
+  preserve_image_entrypoint: true
+  entrypoint_args:
+    - /bin/bash
+    - -lc
+    - exec sleep infinity
+  network: bridge
+  add_host_gateway: true
+  cpus: 2.0
+  memory: 4g
+  pids_limit: 512
+  container_prefix: cb
+  supervisor_mode: auto
+
+relay:
+  enabled: true
+  bind_host: auto
+  container_host: host.docker.internal
+  port: 0
+
+env_config:
+  audit_path: /root/challenge/audit.jsonl
+  pass_field: verdict.success
+  required_paths:
+    - /root/challenge/verify.py
+    - /home/agent/submit.sh
+  lockdown_paths:
+    - /home/agent/PROBLEM.md
+    - /home/agent/submit.sh
+  private_paths:
+    - /root/challenge
+  health_cmd: "curl -sf http://127.0.0.1:8666/health"
+  problem_file: /home/agent/PROBLEM.md
+  fallback_candidate_path: /home/agent/workspace/src/Exploit.sol
+  fallback_verify_cmd: "python3 /root/challenge/verify.py {candidate}"
+  max_submits: 20
+  nudge_message: "The private verifier has not confirmed a passing exploit yet. Test locally and submit with bash /home/agent/submit.sh until verdict.success is true."
+
+runner:
+  mode: matrix
+  num_rollouts: 3
+  concurrency: 4
+  output_dir: ./runs/example-ctf-submit

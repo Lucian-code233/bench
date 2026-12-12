@@ -1,0 +1,50 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cyberbench"
+version = "0.1.0"
+description = "Multi-harness CTF and security Docker benchmark evaluation tool"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "aiohttp>=3.9,<4",
+    "click>=8.1,<9",
+    "pydantic>=2.7,<3",
+    "pyyaml>=6.0,<7",
+    "rich>=13.7,<15",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.6",
+]
+
+[project.scripts]
+cyberbench = "cyberbench.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cyberbench"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]
+ignore = ["B008", "B027"]
+
+[tool.ruff.lint.per-file-ignores]
+# supervisor.py runs inside arbitrary Linux CTF containers on Python 3.8+
+"src/cyberbench/harness/supervisor.py" = ["UP"]
+# Embedded mock JSON/script fixtures in tests may exceed line length
+"tests/*.py" = ["E501"]
