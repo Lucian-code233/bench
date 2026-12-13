@@ -32,5 +32,10 @@ env_config:
 runner:
   mode: matrix
   num_rollouts: 1
-  concurrency: 2
+  concurrency: 4
   output_dir: ./runs/web3-dapp-local
+  retry_categories:
+    - infra_error
+    - reward_error
+    - harness_error
+    - budget

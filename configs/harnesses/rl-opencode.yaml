@@ -13,8 +13,8 @@ mount:
   skip_mount: false
 budget:
   max_turns: 30
-  run_timeout_s: 900
-  stall_timeout_s: 300
+  run_timeout_s: 1200
+  stall_timeout_s: 600
   max_nudges: 0
   disable_nudge: true
 options:
