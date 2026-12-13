@@ -426,6 +426,7 @@ class RelayServer:
                     sse_filter = SseEventFilter(self._cfg.comment_sse_events)
                     raw_capture = bytearray()
                     truncated = False
+                    client_closed_early = False
                     async for chunk in upstream_resp.content.iter_any():
                         if not chunk:
                             continue
@@ -437,12 +438,20 @@ class RelayServer:
                         else:
                             truncated = True
                         filtered = sse_filter.feed(chunk)
-                        if filtered:
-                            await stream_resp.write(filtered)
-                    tail = sse_filter.flush()
-                    if tail:
-                        await stream_resp.write(tail)
-                    await stream_resp.write_eof()
+                        if filtered and not client_closed_early:
+                            try:
+                                await stream_resp.write(filtered)
+                            except (ConnectionResetError, BrokenPipeError):
+                                client_closed_early = True
+                                break
+                    if not client_closed_early:
+                        tail = sse_filter.flush()
+                        try:
+                            if tail:
+                                await stream_resp.write(tail)
+                            await stream_resp.write_eof()
+                        except (ConnectionResetError, BrokenPipeError):
+                            client_closed_early = True
 
                     sse_text = raw_capture.decode("utf-8", errors="replace")
                     usage = extract_usage_from_sse(norm_subpath, sse_text)
@@ -456,6 +465,7 @@ class RelayServer:
                             "path": norm_subpath,
                             "status": resp_status,
                             "is_sse": True,
+                            "client_closed_early": client_closed_early,
                             "request_headers": dict(request.headers),
                             "request_body": req_json
                             if req_json is not None

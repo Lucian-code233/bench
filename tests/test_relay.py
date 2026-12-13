@@ -153,3 +153,61 @@ def test_relay_auth_credential_swap_transforms_sse_and_usage(tmp_path: Path) -> 
     finally:
         relay.stop()
         upstream.stop()
+
+
+def test_relay_sse_client_early_close_preserves_status_and_usage(tmp_path: Path) -> None:
+    """Clients like Codex close the socket immediately on response.completed before EOF."""
+    import http.client
+    import time
+    from urllib.parse import urlparse
+
+    upstream = MockUpstreamLLMServer()
+    upstream.start()
+    registry = SecretRegistry()
+    real_key = "sk-early-close-test-999999"
+    registry.register(real_key)
+    relay = RelayServer(RelayConfig(bind_host="127.0.0.1", port=0), registry)
+    relay.start()
+    try:
+        wire_path = tmp_path / "wire-early.jsonl"
+        gw = GatewayConfig(base_url=upstream.base_url + "/v1", api_key=real_key, auth_header="bearer")
+        route = relay.register_route(
+            run_id="run-early",
+            unit_id="u-early",
+            gateway=gw,
+            wire_log_path=wire_path,
+        )
+        parsed = urlparse(route.host_base_url(v1=True))
+        conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=10)
+        conn.request(
+            "POST",
+            f"{parsed.path}/responses",
+            body=json.dumps({"model": "gpt-6.1-sol", "stream": True, "input": "hi"}).encode(),
+            headers={"Authorization": f"Bearer {route.token}", "Content-Type": "application/json"},
+        )
+        resp = conn.getresponse()
+        assert resp.status == 200
+        # Read until response.completed arrives, then abruptly close TCP socket before EOF.
+        buf = b""
+        while b"response.completed" not in buf:
+            chunk = resp.read1(128)
+            if not chunk:
+                break
+            buf += chunk
+        conn.close()
+
+        # Give relay coroutine a moment to finalize wire/usage.
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not wire_path.is_file():
+            time.sleep(0.05)
+
+        usage = relay.unregister_route(route.route_id)
+        assert usage.failed_api_calls == 0
+        assert usage.prompt_tokens_total == 500
+        assert usage.output_tokens == 80
+        rec = json.loads(wire_path.read_text(encoding="utf-8").splitlines()[0])
+        assert rec["status"] == 200
+    finally:
+        relay.stop()
+        upstream.stop()
+

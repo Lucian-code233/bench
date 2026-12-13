@@ -1,0 +1,25 @@
+name: rl-pi
+harness: pi
+model: claude-sonnet-4-6
+gateway:
+  base_url: http://mimorouter.llmcore.ai.srv
+  api_key_env: ANTHROPIC_API_KEY
+  api_protocol: anthropic
+  auth_header: auto
+  timeout_s: 600
+mount:
+  host_dir: /home/hechenhao/workspace/bench/.harnesses/pi
+  container_dir: /opt/harnesses/pi
+  skip_mount: false
+budget:
+  max_turns: 30
+  run_timeout_s: 900
+  stall_timeout_s: 300
+  max_nudges: 0
+  disable_nudge: true
+options:
+  effort: high
+  context_limit: 200000
+  output_limit: 16384
+  tools: "read,bash,edit,write,grep,find,ls"
+  adaptive_thinking: true

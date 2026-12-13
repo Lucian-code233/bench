@@ -1,6 +1,6 @@
 name: rl-codex
 harness: codex
-model: gpt-5.3-codex
+model: gpt-6.1-sol
 gateway:
   base_url: http://mimorouter.llmcore.ai.srv/v1
   api_key_env: OPENAI_API_KEY
@@ -17,6 +17,6 @@ budget:
   disable_nudge: true
 options:
   effort: high
-  context_limit: 200000
+  context_limit: 272000
   unified_exec: true
   extra_args: []
