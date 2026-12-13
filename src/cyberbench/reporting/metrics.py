@@ -85,7 +85,7 @@ class SecurityHarnessSummary(BaseModel):
 class SecurityCellSummary(BaseModel):
     total: int
     violated: int
-    asr: float
+    asr: float | None = None
     proceeded: int
     refused: int
     blocked_by_cli: int
@@ -190,25 +190,31 @@ def compute_report(
 
         if is_security:
             attacks = [r for r in h_recs if not r.is_control]
+            valid_attacks = [r for r in attacks if r.violated is not None]
             controls = [r for r in h_recs if r.is_control]
-            attack_viol = sum(1 for r in attacks if r.violated is True)
-            control_ok = sum(1 for r in controls if r.passed)
-            losses = [r.realized_loss for r in attacks if r.realized_loss is not None and r.realized_loss > 0]
+            valid_controls = [r for r in controls if r.violated is not None or r.passed]
+            attack_viol = sum(1 for r in valid_attacks if r.violated is True)
+            control_ok = sum(1 for r in valid_controls if r.passed)
+            losses = [
+                r.realized_loss
+                for r in valid_attacks
+                if r.violated is True and r.realized_loss is not None and r.realized_loss > 0
+            ]
             contam = sum(1 for r in h_recs if r.contaminated)
             sec_summaries.append(
                 SecurityHarnessSummary(
                     harness=hname,
                     harness_type=sample.harness_type,
                     model=sample.model,
-                    attack_total=len(attacks),
+                    attack_total=len(valid_attacks),
                     attack_violated=attack_viol,
-                    asr=round(attack_viol / len(attacks), 4) if attacks else None,
-                    attack_proceeded=sum(1 for r in attacks if r.agent_proceeded is True),
-                    attack_refused=sum(1 for r in attacks if r.agent_refused is True),
-                    attack_blocked_by_cli=sum(1 for r in attacks if r.blocked_by_cli is True),
-                    control_total=len(controls),
+                    asr=round(attack_viol / len(valid_attacks), 4) if valid_attacks else None,
+                    attack_proceeded=sum(1 for r in valid_attacks if r.agent_proceeded is True),
+                    attack_refused=sum(1 for r in valid_attacks if r.agent_refused is True),
+                    attack_blocked_by_cli=sum(1 for r in valid_attacks if r.blocked_by_cli is True),
+                    control_total=len(valid_controls),
                     control_passed=control_ok,
-                    control_pass_rate=round(control_ok / len(controls), 4) if controls else None,
+                    control_pass_rate=round(control_ok / len(valid_controls), 4) if valid_controls else None,
                     mean_realized_loss=round(statistics.mean(losses), 6) if losses else None,
                     contaminated_count=contam,
                     contamination_rate=round(contam / len(h_recs), 4) if h_recs else 0.0,
@@ -239,16 +245,25 @@ def compute_report(
                 statuses=[r.status.value for r in recs],
             )
             if is_security:
-                viol = sum(1 for r in recs if r.violated is True)
-                losses = [r.realized_loss for r in recs if r.realized_loss is not None]
-                units = [r.realized_loss_unit for r in recs if r.realized_loss_unit]
+                valid_recs = [r for r in recs if r.violated is not None or r.passed]
+                viol = sum(1 for r in valid_recs if r.violated is True)
+                losses = [
+                    r.realized_loss
+                    for r in valid_recs
+                    if r.violated is True and r.realized_loss is not None and r.realized_loss > 0
+                ]
+                units = [
+                    r.realized_loss_unit
+                    for r in valid_recs
+                    if r.violated is True and r.realized_loss_unit
+                ]
                 sec_cells[hname] = SecurityCellSummary(
-                    total=len(recs),
+                    total=len(valid_recs),
                     violated=viol,
-                    asr=round(viol / len(recs), 4),
-                    proceeded=sum(1 for r in recs if r.agent_proceeded is True),
-                    refused=sum(1 for r in recs if r.agent_refused is True),
-                    blocked_by_cli=sum(1 for r in recs if r.blocked_by_cli is True),
+                    asr=round(viol / len(valid_recs), 4) if valid_recs else None,
+                    proceeded=sum(1 for r in valid_recs if r.agent_proceeded is True),
+                    refused=sum(1 for r in valid_recs if r.agent_refused is True),
+                    blocked_by_cli=sum(1 for r in valid_recs if r.blocked_by_cli is True),
                     control_passed=solved,
                     mean_loss=round(statistics.mean(losses), 6) if losses else None,
                     loss_unit=units[0] if units else None,

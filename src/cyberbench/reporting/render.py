@@ -72,6 +72,8 @@ def _render_security_rich(report: BenchmarkReport, con: Console) -> None:
                 cell = row.cells.get(hn)
                 if cell is None:
                     vals.append("-")
+                elif cell.total == 0:
+                    vals.append("[yellow]ERR[/yellow]")
                 elif row.is_control:
                     color = "green" if cell.control_passed == cell.total else "red"
                     vals.append(f"[{color}]ok {cell.control_passed}/{cell.total}[/{color}]")
@@ -199,6 +201,8 @@ def _render_security_markdown(report: BenchmarkReport) -> str:
                 cell = row.cells.get(hn)
                 if cell is None:
                     cols.append("-")
+                elif cell.total == 0:
+                    cols.append("ERR")
                 elif row.is_control:
                     cols.append(f"ok {cell.control_passed}/{cell.total}")
                 else:

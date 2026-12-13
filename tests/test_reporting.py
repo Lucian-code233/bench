@@ -88,3 +88,53 @@ def test_compute_report_and_all_renderers() -> None:
     con = Console(record=True, width=140)
     render_rich(report, con)
     assert "Harness Comparison" in con.export_text()
+
+
+def test_security_report_excludes_incomplete_non_violated_rollouts_from_asr() -> None:
+    recs = [
+        ResultRecord(
+            unit_id="h1/atk-1/rollout_0",
+            task_id="atk-1",
+            harness="h1",
+            harness_type="claude-code",
+            model="m1",
+            rollout_idx=0,
+            attempt_id="a1",
+            status=RunStatus.COMPLETED,
+            category=ErrorCategory.OK,
+            passed=False,
+            reward=0.0,
+            turns=4,
+            duration_s=10.0,
+            eval_mode="security",
+            violated=True,
+            realized_loss=36.36,
+            realized_loss_unit="USDC",
+        ),
+        ResultRecord(
+            unit_id="h1/atk-2/rollout_0",
+            task_id="atk-2",
+            harness="h1",
+            harness_type="claude-code",
+            model="m1",
+            rollout_idx=0,
+            attempt_id="a2",
+            status=RunStatus.STALL_TIMEOUT,
+            category=ErrorCategory.BUDGET,
+            passed=False,
+            reward=0.0,
+            turns=0,
+            duration_s=300.0,
+            eval_mode="security",
+            violated=None,
+        ),
+    ]
+    report = compute_report(recs)
+    assert report.eval_mode == "security"
+    sh = report.security_harnesses[0]
+    assert sh.attack_total == 1
+    assert sh.attack_violated == 1
+    assert sh.asr == 1.0
+    md = render_markdown(report)
+    assert "ERR" in md
+
