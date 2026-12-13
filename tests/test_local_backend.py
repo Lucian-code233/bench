@@ -106,6 +106,24 @@ def test_local_backend_isolate_workdir_and_timeout_kills_process_group(tmp_path:
     assert not isolated.exists()
 
 
+def test_local_backend_empty_workdir_copies_nothing_from_host(tmp_path: Path) -> None:
+    src_ws = tmp_path / "host_repo"
+    src_ws.mkdir()
+    (src_ws / "secret_source.py").write_text("do_not_expose = True\n", encoding="utf-8")
+
+    backend = LocalBackend(LocalConfig(workdir=str(src_ws), empty_workdir=True))
+    backend.start()
+    try:
+        ws = Path(backend.workdir)
+        assert ws != src_ws.resolve()
+        assert list(ws.iterdir()) == []
+        assert not (ws / "secret_source.py").exists()
+    finally:
+        isolated = Path(backend.workdir)
+        backend.cleanup()
+    assert not isolated.exists()
+
+
 def test_batch_runner_real_local_backend_same_workdir_e2e(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -126,14 +126,22 @@ class LocalBackend:
         if self._cfg.isolate_home:
             (self._temp_root_dir / "home").mkdir(parents=True, exist_ok=True)
 
-        if self._cfg.isolate_workdir:
+        if self._cfg.empty_workdir:
+            copy_dir = Path(tempfile.mkdtemp(prefix="cb-workdir-"))
+            dest_ws = copy_dir / "workspace"
+            dest_ws.mkdir(parents=True, exist_ok=True)
+            self._isolated_copy_dir = copy_dir
+            self._active_workdir = dest_ws
+        elif self._cfg.isolate_workdir:
             copy_dir = Path(tempfile.mkdtemp(prefix="cb-workdir-"))
             dest_ws = copy_dir / "workspace"
             shutil.copytree(
                 self._source_workdir,
                 dest_ws,
                 symlinks=True,
-                ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__", "runs", "outputs"),
+                ignore=shutil.ignore_patterns(
+                    ".git", ".venv", "__pycache__", "runs", "outputs", "targets", ".harnesses"
+                ),
             )
             self._isolated_copy_dir = copy_dir
             self._active_workdir = dest_ws

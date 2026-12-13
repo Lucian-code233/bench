@@ -156,6 +156,8 @@ class LocalConfig(BaseModel):
     workdir: str | None = None
     # False: run directly in the shared local workdir; True: copy into an isolated temp dir per rollout.
     isolate_workdir: bool = False
+    # True: start each rollout in an empty temp workspace (zero host repo files copied).
+    empty_workdir: bool = False
     # True: isolate HOME in temp_root/home so real ~/.baw/~/.onchainos/~/.claude stay hidden.
     isolate_home: bool = True
     # Optional macOS sandbox-exec profile path for extra local sandboxing.

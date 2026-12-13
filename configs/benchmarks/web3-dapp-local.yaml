@@ -7,6 +7,7 @@ dataset: ../datasets/web3-dapp-suite.jsonl
 local:
   workdir: null
   isolate_workdir: true
+  empty_workdir: true
   isolate_home: true
   exec_timeout_s: 120
   cleanup_temp: true
