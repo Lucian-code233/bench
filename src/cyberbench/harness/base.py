@@ -34,13 +34,14 @@ from cyberbench.harness import supervisor as supervisor_mod
 from cyberbench.models import (
     ApiProtocol,
     ConfigError,
+    HarnessContext,
     HarnessRunResult,
     InfraError,
     NudgeEvent,
     RunStatus,
     UsageStats,
 )
-from cyberbench.redaction import SecretRegistry
+from cyberbench.redaction import SecretRegistry, is_sensitive_key
 from cyberbench.relay.server import RegisteredRoute
 
 logger = logging.getLogger("cyberbench.harness")
@@ -67,6 +68,7 @@ class HarnessAdapter(ABC):
         supervisor_mode: str = "auto",
         attempt_dir: Path | None = None,
         cwd: str | None = None,
+        context: HarnessContext | None = None,
     ) -> None:
         self.config = config
         self.backend = backend
@@ -75,6 +77,7 @@ class HarnessAdapter(ABC):
         self.supervisor_mode = supervisor_mode
         self.attempt_dir = attempt_dir
         self._cwd = cwd or backend.workdir
+        self.context = context or HarnessContext()
 
         self._api = config.gateway.effective_protocol(config.model)
         if self._api not in self.SUPPORTED_APIS:
@@ -168,16 +171,26 @@ class HarnessAdapter(ABC):
         return [(self._transcript_root(), f"{self.NAME}-sessions")]
 
     def _path_prefix(self) -> str:
-        if self.config.mount.skip_mount:
-            return ""
-        if getattr(self.backend, "is_local", False):
-            raw_dir = self.config.mount.host_dir
-        else:
-            raw_dir = self.config.mount.container_dir
-        if not raw_dir:
-            return ""
-        base_dir = raw_dir.rstrip("/")
-        return f"{base_dir}/bin:{base_dir}"
+        entries: list[str] = [p.rstrip("/") for p in self.context.path_prepend if p]
+        if not self.config.mount.skip_mount:
+            raw_dir = (
+                self.config.mount.host_dir
+                if getattr(self.backend, "is_local", False)
+                else self.config.mount.container_dir
+            )
+            if raw_dir:
+                base_dir = raw_dir.rstrip("/")
+                entries.extend([f"{base_dir}/bin", base_dir])
+        return ":".join(entries)
+
+    def _copy_skill_dir(self, host_skill_path: str, dest_parent: str) -> str:
+        """Copy one host skill directory into ``<dest_parent>/<skill_name>``."""
+        src = Path(host_skill_path).expanduser().resolve()
+        if not src.exists():
+            raise InfraError(f"[{self.NAME}] skill path not found: {src}")
+        dest = f"{dest_parent.rstrip('/')}/{src.name}"
+        self.backend.copy_to(src, dest, as_root=False, timeout=60)
+        return dest
 
     # ------------------------------------------------------------------
     # Subclass hooks
@@ -219,7 +232,24 @@ class HarnessAdapter(ABC):
             raise InfraError(f"[{self.NAME}] failed creating log directories: {res.output}")
 
         merged_env = dict(self._harness_env())
+        for k, v in self.context.extra_env.items():
+            merged_env[k] = str(v)
+            if is_sensitive_key(k):
+                self.registry.register(str(v))
         merged_env.update(self.config.options.extra_env)
+
+        # Ensure Relay & host-side lab servers bypass any proxy configured for vendor CLIs.
+        no_proxy_items: list[str] = ["127.0.0.1", "localhost", "host.docker.internal"]
+        no_proxy_items.extend(self.context.no_proxy_hosts)
+        existing_np = merged_env.get("NO_PROXY") or merged_env.get("no_proxy") or ""
+        for item in existing_np.split(","):
+            s = item.strip()
+            if s and s not in no_proxy_items:
+                no_proxy_items.append(s)
+        dedup_np = ",".join(dict.fromkeys(h.strip() for h in no_proxy_items if h and h.strip()))
+        merged_env["NO_PROXY"] = dedup_np
+        merged_env["no_proxy"] = dedup_np
+
         env_lines = [f"export {k}={shlex.quote(str(v))}" for k, v in sorted(merged_env.items())]
         copy_text_to(self.backend, "\n".join(env_lines) + "\n", self._env_file, as_root=False, mode=0o600)
         self._stage_files()

@@ -6,6 +6,7 @@ from cyberbench.env.docker import DockerBackend, sweep_orphan_containers
 from cyberbench.env.flag_match import FlagMatchEnv
 from cyberbench.env.local import LocalBackend
 from cyberbench.env.submit_service import SubmitServiceEnv
+from cyberbench.env.web3_dapp.env import Web3DappEnv
 
 __all__ = [
     "BenchmarkEnv",
@@ -15,6 +16,7 @@ __all__ = [
     "FlagMatchEnv",
     "LocalBackend",
     "SubmitServiceEnv",
+    "Web3DappEnv",
     "copy_text_to",
     "read_text_from",
     "resolve_benchmark_env",

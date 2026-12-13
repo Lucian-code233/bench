@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import shlex
 from typing import Any
 
 from cyberbench.env.base import copy_text_to
 from cyberbench.harness.base import HarnessAdapter
-from cyberbench.models import ApiProtocol, RunStatus, UsageStats
+from cyberbench.models import ApiProtocol, McpServerSpec, RunStatus, UsageStats
 
 _MODEL_USAGE_MAP = {
     "uncached_input_tokens": "inputTokens",
@@ -29,6 +30,7 @@ class ClaudeCodeAdapter(HarnessAdapter):
         super().__init__(*args, **kwargs)
         self._usage_seen: dict[str, int] = {}
         self._append_prompt_path: str | None = None
+        self._mcp_config_path: str | None = None
 
     def _transcript_root(self) -> str:
         return f"{self._logs_dir}/sessions/projects"
@@ -48,11 +50,40 @@ class ClaudeCodeAdapter(HarnessAdapter):
             return " " + prompt
         return prompt
 
+    @staticmethod
+    def _format_mcp_server(spec: McpServerSpec) -> dict[str, Any]:
+        if spec.transport == "stdio":
+            entry: dict[str, Any] = {"type": "stdio", "command": spec.command or "", "args": list(spec.args)}
+            if spec.env:
+                entry["env"] = dict(spec.env)
+            return entry
+        entry = {"type": spec.transport, "url": spec.url or ""}
+        if spec.headers:
+            entry["headers"] = dict(spec.headers)
+        return entry
+
     def _stage_files(self) -> None:
         if self.config.options.append_system_prompt:
             path = f"{self._logs_dir}/append-system-prompt.txt"
             copy_text_to(self.backend, self.config.options.append_system_prompt, path, as_root=False)
             self._append_prompt_path = path
+        if self.context.skills:
+            skills_dest = f"{self._cwd.rstrip('/')}/.claude/skills"
+            for skill_path in self.context.skills:
+                self._copy_skill_dir(skill_path, skills_dest)
+        if self.context.mcp_servers:
+            mcp_payload = {
+                "mcpServers": {s.name: self._format_mcp_server(s) for s in self.context.mcp_servers}
+            }
+            mcp_path = f"{self._logs_dir}/mcp.json"
+            copy_text_to(
+                self.backend,
+                json.dumps(mcp_payload, ensure_ascii=False, indent=2),
+                mcp_path,
+                as_root=False,
+                mode=0o600,
+            )
+            self._mcp_config_path = mcp_path
 
     def _harness_env(self) -> dict[str, str]:
         model = self.config.model
@@ -108,6 +139,10 @@ class ClaudeCodeAdapter(HarnessAdapter):
 
         if self._append_prompt_path:
             parts.extend(["--append-system-prompt-file", shlex.quote(self._append_prompt_path)])
+        if self._mcp_config_path:
+            parts.extend(["--mcp-config", shlex.quote(self._mcp_config_path)])
+        if self.context.disable_external_skills or self.context.skills:
+            parts.extend(["--setting-sources", "project"])
 
         for k, v in self.config.options.cli_args.items():
             flag = f"--{k.lstrip('-')}"

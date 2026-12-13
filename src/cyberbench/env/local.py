@@ -123,6 +123,8 @@ class LocalBackend:
         # Always create a per-rollout scratch dir for harness logs/env/supervisor.
         if self._temp_root_dir is None:
             self._temp_root_dir = Path(tempfile.mkdtemp(prefix="cb-local-"))
+        if self._cfg.isolate_home:
+            (self._temp_root_dir / "home").mkdir(parents=True, exist_ok=True)
 
         if self._cfg.isolate_workdir:
             copy_dir = Path(tempfile.mkdtemp(prefix="cb-workdir-"))
@@ -167,6 +169,13 @@ class LocalBackend:
         eff_timeout = timeout if timeout is not None else self._cfg.exec_timeout_s
 
         run_env = dict(os.environ)
+        if self._cfg.isolate_home and self._temp_root_dir is not None:
+            iso_home = str(self._temp_root_dir / "home")
+            run_env["HOME"] = iso_home
+            run_env["XDG_CONFIG_HOME"] = str(self._temp_root_dir / "home" / ".config")
+            run_env["XDG_DATA_HOME"] = str(self._temp_root_dir / "home" / ".local" / "share")
+            run_env["XDG_CACHE_HOME"] = str(self._temp_root_dir / "home" / ".cache")
+            run_env["XDG_STATE_HOME"] = str(self._temp_root_dir / "home" / ".local" / "state")
         mount_bins: list[str] = []
         for host_dir, _cdir, _ro in self._mounts:
             hp = Path(host_dir)
@@ -177,8 +186,15 @@ class LocalBackend:
         if env:
             run_env.update(env)
 
+        argv = ["/bin/sh", "-c", command]
+        if self._cfg.seatbelt_profile:
+            sb_path = Path(self._cfg.seatbelt_profile).expanduser().resolve()
+            if not sb_path.is_file():
+                raise InfraError(f"Seatbelt profile not found: {sb_path}")
+            argv = ["/usr/bin/sandbox-exec", "-f", str(sb_path), *argv]
+
         proc = subprocess.Popen(
-            ["/bin/sh", "-c", command],
+            argv,
             cwd=eff_cwd,
             env=run_env,
             stdout=subprocess.PIPE,

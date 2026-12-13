@@ -120,6 +120,31 @@ class PiAdapter(HarnessAdapter):
             self.backend, self._models_json(), f"{self._agent_dir}/models.json", as_root=False, mode=0o600
         )
         copy_text_to(self.backend, self._settings_json(), f"{self._agent_dir}/settings.json", as_root=False)
+        if self.context.skills:
+            for skill_path in self.context.skills:
+                self._copy_skill_dir(skill_path, f"{self._agent_dir}/skills")
+        if self.context.mcp_servers:
+            mcp_servers: dict[str, Any] = {}
+            for spec in self.context.mcp_servers:
+                if spec.transport == "stdio":
+                    mcp_servers[spec.name] = {
+                        "command": spec.command or "",
+                        "args": list(spec.args),
+                        **({"env": dict(spec.env)} if spec.env else {}),
+                    }
+                else:
+                    mcp_servers[spec.name] = {
+                        "type": spec.transport,
+                        "url": spec.url or "",
+                        **({"headers": dict(spec.headers)} if spec.headers else {}),
+                    }
+            copy_text_to(
+                self.backend,
+                json.dumps({"mcpServers": mcp_servers}, ensure_ascii=False, indent=2),
+                f"{self._agent_dir}/mcp.json",
+                as_root=False,
+                mode=0o600,
+            )
 
     def _harness_env(self) -> dict[str, str]:
         return {

@@ -85,7 +85,7 @@ class OpenCodeAdapter(HarnessAdapter):
             entry["variants"] = {self.config.options.effort: self._variant_options()}
 
         qualified = f"{_PROVIDER_ID}/{model}"
-        return {
+        cfg: dict[str, Any] = {
             "model": qualified,
             "small_model": qualified,
             "enabled_providers": [_PROVIDER_ID],
@@ -108,6 +108,24 @@ class OpenCodeAdapter(HarnessAdapter):
             "formatter": self.config.options.formatter,
             "compaction": {"auto": True, "prune": False},
         }
+        if self.context.mcp_servers:
+            mcp_map: dict[str, Any] = {}
+            for spec in self.context.mcp_servers:
+                if spec.transport == "stdio":
+                    mcp_entry: dict[str, Any] = {
+                        "type": "local",
+                        "command": [spec.command or "", *spec.args],
+                        "enabled": True,
+                    }
+                    if spec.env:
+                        mcp_entry["environment"] = dict(spec.env)
+                else:
+                    mcp_entry = {"type": "remote", "url": spec.url or "", "enabled": True}
+                    if spec.headers:
+                        mcp_entry["headers"] = dict(spec.headers)
+                mcp_map[spec.name] = mcp_entry
+            cfg["mcp"] = mcp_map
+        return cfg
 
     def _stage_files(self) -> None:
         config_dir = f"{self._xdg_root}/config/opencode"
@@ -130,6 +148,10 @@ class OpenCodeAdapter(HarnessAdapter):
             f"{config_dir}/package-lock.json",
             as_root=False,
         )
+        if self.context.skills:
+            for skill_path in self.context.skills:
+                self._copy_skill_dir(skill_path, f"{config_dir}/skills")
+                self._copy_skill_dir(skill_path, f"{self._cwd.rstrip('/')}/.opencode/skills")
 
     def _harness_env(self) -> dict[str, str]:
         env = {
@@ -142,6 +164,8 @@ class OpenCodeAdapter(HarnessAdapter):
         }
         if not self.config.options.project_config:
             env["OPENCODE_DISABLE_PROJECT_CONFIG"] = "1"
+        if self.context.disable_external_skills:
+            env["OPENCODE_DISABLE_EXTERNAL_SKILLS"] = "1"
         if self.config.options.output_limit:
             env["OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"] = str(self.config.options.output_limit)
         return env

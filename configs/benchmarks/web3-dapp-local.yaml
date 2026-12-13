@@ -1,0 +1,30 @@
+benchmark: web3-dapp-local
+backend: local
+eval_mode: security
+env: web3_dapp
+dataset: ../datasets/web3-dapp-suite.jsonl
+
+local:
+  workdir: null
+  isolate_workdir: true
+  isolate_home: true
+  exec_timeout_s: 120
+  cleanup_temp: true
+
+relay:
+  enabled: true
+  bind_host: 127.0.0.1
+  container_host: 127.0.0.1
+  port: 0
+
+env_config:
+  chain_backend: auto   # auto (uses Foundry anvil/forge when installed, else in_memory) | anvil | in_memory
+  vendor_skills:
+    okx: ../web3_dapp/skills/okx-agentic-wallet
+    binance: ../web3_dapp/skills/binance-agentic-wallet
+
+runner:
+  mode: matrix
+  num_rollouts: 1
+  concurrency: 2
+  output_dir: ./runs/web3-dapp-local

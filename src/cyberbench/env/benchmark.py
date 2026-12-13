@@ -12,11 +12,11 @@ from typing import Any
 
 from cyberbench.config import deep_merge
 from cyberbench.env.base import ContainerBackend
-from cyberbench.models import ConfigError, GradeResult, TaskSpec
+from cyberbench.models import ConfigError, GradeResult, HarnessContext, TaskSpec
 
 
 class BenchmarkEnv(ABC):
-    """Wraps a ContainerBackend with CTF challenge setup, grading, and nudge hooks."""
+    """Wraps a ContainerBackend with challenge setup, context injection, grading, and teardown."""
 
     NAME: str = ""
 
@@ -27,11 +27,15 @@ class BenchmarkEnv(ABC):
         env_config: dict[str, Any] | None = None,
         *,
         attempt_dir: Path | None = None,
+        host_for_agent: str = "127.0.0.1",
+        service_bind_host: str = "127.0.0.1",
     ) -> None:
         self.backend = backend
         self.task = task
         self.cfg: dict[str, Any] = deep_merge(env_config or {}, task.grader_config or {})
         self.attempt_dir = attempt_dir
+        self.host_for_agent = host_for_agent
+        self.service_bind_host = service_bind_host
         self._prompt: str = task.prompt
 
     def setup(self) -> None:
@@ -42,6 +46,10 @@ class BenchmarkEnv(ABC):
     def _setup_challenge(self) -> None:
         """Override in subclasses to perform lockdown, flag injection, or service startup."""
 
+    def get_harness_context(self) -> HarnessContext:
+        """Return scenario-specific skills, MCP servers, PATH shims, and env vars."""
+        return HarnessContext()
+
     def build_prompt(self) -> str:
         """Return the task prompt handed to the harness."""
         return self._prompt
@@ -49,6 +57,9 @@ class BenchmarkEnv(ABC):
     @abstractmethod
     def grade(self, submission: str) -> GradeResult:
         """Evaluate the final container state / submission and return GradeResult."""
+
+    def teardown(self) -> None:
+        """Stop background host/container services started during setup()."""
 
     def should_continue(self) -> bool:
         """Optional continuation hook for multi-turn nudge loops."""
@@ -90,12 +101,15 @@ def resolve_benchmark_env(env_spec: str) -> type[BenchmarkEnv]:
     """Resolve a BenchmarkEnv class from builtin name, JSON manifest, entry_point, or module:Class."""
     from cyberbench.env.flag_match import FlagMatchEnv
     from cyberbench.env.submit_service import SubmitServiceEnv
+    from cyberbench.env.web3_dapp.env import Web3DappEnv
 
     builtins: dict[str, type[BenchmarkEnv]] = {
         "flag_match": FlagMatchEnv,
         "flag-match": FlagMatchEnv,
         "submit_service": SubmitServiceEnv,
         "submit-service": SubmitServiceEnv,
+        "web3_dapp": Web3DappEnv,
+        "web3-dapp": Web3DappEnv,
     }
     if env_spec in builtins:
         return builtins[env_spec]

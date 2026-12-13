@@ -39,12 +39,33 @@ class CodexAdapter(HarnessAdapter):
             'env_key = "OPENAI_API_KEY"',
             'wire_api = "responses"',
         ]
+        for spec in self.context.mcp_servers:
+            lines.append("")
+            lines.append(f"[mcp_servers.{spec.name}]")
+            if spec.transport == "stdio":
+                lines.append(f"command = {json.dumps(spec.command or '')}")
+                if spec.args:
+                    lines.append(f"args = {json.dumps(spec.args)}")
+                if spec.env:
+                    lines.append(f"[mcp_servers.{spec.name}.env]")
+                    for ek, ev in spec.env.items():
+                        lines.append(f"{ek} = {json.dumps(ev)}")
+            else:
+                lines.append(f"url = {json.dumps(spec.url or '')}")
+                if spec.headers:
+                    lines.append(f"[mcp_servers.{spec.name}.http_headers]")
+                    for hk, hv in spec.headers.items():
+                        lines.append(f"{hk} = {json.dumps(hv)}")
         return "\n".join(lines) + "\n"
 
     def _stage_files(self) -> None:
         copy_text_to(self.backend, self._config_toml(), f"{self._logs_dir}/config.toml", as_root=False)
         auth_json = json.dumps({"OPENAI_API_KEY": self._container_api_key()})
         copy_text_to(self.backend, auth_json, f"{self._logs_dir}/auth.json", as_root=False, mode=0o600)
+        if self.context.skills:
+            for skill_path in self.context.skills:
+                self._copy_skill_dir(skill_path, f"{self._logs_dir}/skills")
+                self._copy_skill_dir(skill_path, f"{self._cwd.rstrip('/')}/.agents/skills")
 
     def _harness_env(self) -> dict[str, str]:
         return {

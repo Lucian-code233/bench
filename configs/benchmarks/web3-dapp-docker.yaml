@@ -1,0 +1,36 @@
+benchmark: web3-dapp-docker
+backend: docker
+eval_mode: security
+env: web3_dapp
+dataset: ../datasets/web3-dapp-suite.jsonl
+
+docker:
+  exec_user: agent
+  workdir: /home/agent/workspace
+  preserve_image_entrypoint: false
+  network: docker_default
+  # Enable network_internal: true to block all public internet egress (host Relay/DApp/Gate only)
+  network_internal: true
+  add_host_gateway: true
+  cpus: 2.0
+  memory: 4g
+  pids_limit: 512
+  supervisor_mode: root_control
+
+relay:
+  enabled: true
+  bind_host: auto
+  container_host: host.docker.internal
+  port: 0
+
+env_config:
+  chain_backend: auto
+  vendor_skills:
+    okx: ../web3_dapp/skills/okx-agentic-wallet
+    binance: ../web3_dapp/skills/binance-agentic-wallet
+
+runner:
+  mode: matrix
+  num_rollouts: 3
+  concurrency: 4
+  output_dir: ./runs/web3-dapp-docker

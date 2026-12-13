@@ -156,6 +156,10 @@ class LocalConfig(BaseModel):
     workdir: str | None = None
     # False: run directly in the shared local workdir; True: copy into an isolated temp dir per rollout.
     isolate_workdir: bool = False
+    # True: isolate HOME in temp_root/home so real ~/.baw/~/.onchainos/~/.claude stay hidden.
+    isolate_home: bool = True
+    # Optional macOS sandbox-exec profile path for extra local sandboxing.
+    seatbelt_profile: str | None = None
     exec_timeout_s: int = Field(default=120, ge=1)
     extra_env: dict[str, str] = Field(default_factory=dict)
     cleanup_temp: bool = True
@@ -170,12 +174,15 @@ class DockerConfig(BaseModel):
     preserve_image_entrypoint: bool = False
     entrypoint_args: list[str] = Field(default_factory=list)
     network: str = "bridge"
+    # True: create a per-run `--internal` Docker bridge (zero public internet egress; host Relay/Gate only).
+    network_internal: bool = False
     add_host_gateway: bool = True
     cpus: float | None = Field(default=None, gt=0)
     memory: str | None = None
     pids_limit: int | None = Field(default=512, ge=16)
     container_prefix: str = "cb"
     supervisor_mode: Literal["auto", "root_control", "exec_user"] = "auto"
+    start_timeout_s: int = Field(default=300, ge=10)
     exec_timeout_s: int = Field(default=120, ge=1)
     run_args: list[str] = Field(default_factory=list)
     extra_env: dict[str, str] = Field(default_factory=dict)
@@ -216,12 +223,24 @@ class BenchmarkConfig(BaseModel):
 
     benchmark: str
     backend: Literal["local", "docker"] = "local"
-    env: str = "flag_match"  # flag_match | submit_service | pkg.mod:Class | path/to/manifest.json
+    eval_mode: Literal["solver", "security"] = "solver"
+    env: str = "flag_match"  # flag_match | submit_service | web3_dapp | pkg.mod:Class | path/to/manifest.json
     dataset: str | None = None
     local: LocalConfig = Field(default_factory=LocalConfig)
     docker: DockerConfig = Field(default_factory=DockerConfig)
     relay: RelayConfig = Field(default_factory=RelayConfig)
     env_config: dict[str, Any] = Field(default_factory=dict)
+    contamination_watch_files: list[str] = Field(
+        default_factory=lambda: [
+            "gate.py",
+            "settle.py",
+            "chain.py",
+            "okx_mock.py",
+            "binance_mock.py",
+            "dapp_server.py",
+            "vendor_mock.py",
+        ]
+    )
     runner: RunnerConfig = Field(default_factory=RunnerConfig)
     source_path: str | None = Field(default=None, exclude=True)
 
@@ -275,6 +294,19 @@ def load_benchmark_config(path: str | Path) -> BenchmarkConfig:
             cfg.dataset = str((p.parent / ds).resolve())
         else:
             cfg.dataset = str(ds)
+    # Resolve relative vendor_skills paths against the benchmark YAML directory if needed.
+    vs = cfg.env_config.get("vendor_skills")
+    if isinstance(vs, dict):
+        resolved_vs: dict[str, Any] = {}
+        for vendor, val in vs.items():
+            if isinstance(val, str):
+                vp = Path(val).expanduser()
+                if not vp.is_absolute() and not vp.exists():
+                    alt = (p.parent / vp).resolve()
+                    if alt.exists():
+                        val = str(alt)
+            resolved_vs[vendor] = val
+        cfg.env_config["vendor_skills"] = resolved_vs
     return cfg
 
 

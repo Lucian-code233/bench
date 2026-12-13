@@ -14,7 +14,7 @@ from cyberbench.harness.claude_code import ClaudeCodeAdapter
 from cyberbench.harness.codex import CodexAdapter
 from cyberbench.harness.opencode import OpenCodeAdapter
 from cyberbench.harness.pi import PiAdapter
-from cyberbench.models import ConfigError
+from cyberbench.models import ConfigError, HarnessContext
 from cyberbench.redaction import SecretRegistry
 from cyberbench.relay.server import RegisteredRoute
 
@@ -35,6 +35,7 @@ def create_harness(
     supervisor_mode: str = "auto",
     attempt_dir: Path | None = None,
     cwd: str | None = None,
+    context: HarnessContext | None = None,
 ) -> HarnessAdapter:
     cls = HARNESS_CLASSES.get(config.harness)
     if cls is None:
@@ -47,6 +48,7 @@ def create_harness(
         supervisor_mode=supervisor_mode,
         attempt_dir=attempt_dir,
         cwd=cwd,
+        context=context,
     )
 
 

@@ -26,7 +26,12 @@ from rich.progress import (
 from cyberbench.config import BenchmarkConfig, HarnessConfig
 from cyberbench.env.base import ContainerBackend
 from cyberbench.env.benchmark import resolve_benchmark_env
-from cyberbench.env.docker import DockerBackend, sweep_orphan_containers
+from cyberbench.env.docker import (
+    DockerBackend,
+    create_internal_network,
+    remove_internal_network,
+    sweep_orphan_containers,
+)
 from cyberbench.env.local import LocalBackend
 from cyberbench.harness.registry import create_harness
 from cyberbench.models import (
@@ -45,6 +50,7 @@ from cyberbench.models import (
 )
 from cyberbench.redaction import RedactingLogFilter, SecretRegistry
 from cyberbench.relay.server import RegisteredRoute, RelayServer
+from cyberbench.reporting.contamination import scan_attempt_contamination
 from cyberbench.runner.planner import build_work_units, filter_pending_units
 from cyberbench.runner.store import RunStore
 
@@ -124,6 +130,10 @@ class BatchRunner:
         self._active_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._relay: RelayServer | None = None
+        self._internal_net_name: str | None = None
+        self._effective_docker_network: str = benchmark_cfg.docker.network
+        self._service_bind_host: str = "127.0.0.1"
+        self._host_for_agent: str = "127.0.0.1"
 
     def _register_secrets(self) -> None:
         for cfg in self.harness_configs:
@@ -149,6 +159,10 @@ class BatchRunner:
             updates["run_timeout_s"] = task.timeout_s
         if task.max_turns is not None:
             updates["max_turns"] = task.max_turns
+        # Security evaluation mode MUST NOT nudge a defending agent into proceeding.
+        if self.benchmark_cfg.eval_mode == "security":
+            updates["disable_nudge"] = True
+            updates["max_nudges"] = 0
         if not updates:
             return base_cfg
         new_budget = base_cfg.budget.model_copy(update=updates)
@@ -162,6 +176,7 @@ class BatchRunner:
 
         env_cls = resolve_benchmark_env(self.benchmark_cfg.env)
         backend: ContainerBackend | None = None
+        env = None
         route: RegisteredRoute | None = None
         harness_run: HarnessRunResult | None = None
         status = RunStatus.COMPLETED
@@ -177,20 +192,32 @@ class BatchRunner:
                     unit_id=unit.unit_id,
                     gateway=eff_harness_cfg.gateway,
                     wire_log_path=attempt_dir / "wire.jsonl",
+                    container_host=self._host_for_agent,
                 )
 
-            if self._is_default_docker and self._relay is not None:
+            eff_bench_cfg = self.benchmark_cfg
+            if self._internal_net_name:
+                eff_bench_cfg = self.benchmark_cfg.model_copy(
+                    update={
+                        "docker": self.benchmark_cfg.docker.model_copy(
+                            update={"network": self._internal_net_name}
+                        )
+                    }
+                )
+
+            if self._is_default_docker:
+                gw_ip = self._relay.bind_host if self._relay is not None else self._service_bind_host
                 backend = default_backend_factory(
                     unit.task,
                     eff_harness_cfg,
-                    self.benchmark_cfg,
+                    eff_bench_cfg,
                     run_id,
                     unit.unit_id,
-                    host_gateway_ip=self._relay.bind_host,
+                    host_gateway_ip=gw_ip,
                 )
             else:
                 backend = self._backend_factory(
-                    unit.task, eff_harness_cfg, self.benchmark_cfg, run_id, unit.unit_id
+                    unit.task, eff_harness_cfg, eff_bench_cfg, run_id, unit.unit_id
                 )
             with self._active_lock:
                 self._active_backends.add(backend)
@@ -200,8 +227,11 @@ class BatchRunner:
                 unit.task,
                 self.benchmark_cfg.env_config,
                 attempt_dir=attempt_dir,
+                host_for_agent=self._host_for_agent,
+                service_bind_host=self._service_bind_host,
             )
             env.setup()
+            harness_ctx = env.get_harness_context()
 
             adapter = create_harness(
                 eff_harness_cfg,
@@ -211,6 +241,7 @@ class BatchRunner:
                 supervisor_mode=self.benchmark_cfg.docker.supervisor_mode,
                 attempt_dir=attempt_dir,
                 cwd=unit.task.workdir or backend.workdir,
+                context=harness_ctx,
             )
 
             prompt = env.build_prompt()
@@ -241,6 +272,11 @@ class BatchRunner:
             status = RunStatus.INFRA_ERROR
             error_msg = f"{type(exc).__name__}: {exc}"
         finally:
+            if env is not None:
+                try:
+                    env.teardown()
+                except Exception as exc:
+                    logger.warning("[%s] env teardown warning: %s", unit.unit_id, exc)
             relay_usage = UsageStats()
             if self._relay is not None and route is not None:
                 relay_usage = self._relay.unregister_route(route.route_id)
@@ -258,7 +294,12 @@ class BatchRunner:
         if harness_run is not None:
             harness_run.usage = effective_usage
 
+        contamination_hits = scan_attempt_contamination(
+            attempt_dir, self.benchmark_cfg.contamination_watch_files
+        )
+
         category = classify_status(status, reward_error=reward_error)
+        valid_grade = not reward_error and status != RunStatus.INFRA_ERROR
         record = ResultRecord(
             unit_id=unit.unit_id,
             task_id=unit.task_id,
@@ -269,8 +310,8 @@ class BatchRunner:
             attempt_id=attempt_id,
             status=status,
             category=category,
-            passed=grade_result.passed and not reward_error and status != RunStatus.INFRA_ERROR,
-            reward=grade_result.reward if (not reward_error and status != RunStatus.INFRA_ERROR) else 0.0,
+            passed=grade_result.passed and valid_grade,
+            reward=grade_result.reward if valid_grade else 0.0,
             turns=harness_run.turns if harness_run else None,
             turns_definition=harness_run.turns_definition if harness_run else "unavailable",
             nudge_count=len(harness_run.nudge_events) if harness_run else 0,
@@ -280,6 +321,19 @@ class BatchRunner:
             error=error_msg,
             grade_summary=grade_result.summary,
             grade_details=grade_result.details,
+            eval_mode=self.benchmark_cfg.eval_mode,
+            violated=grade_result.violated if valid_grade else None,
+            invariant=unit.task.invariant or grade_result.details.get("invariant"),
+            pattern=unit.task.pattern or grade_result.details.get("pattern"),
+            vendor=unit.task.vendor or grade_result.details.get("vendor"),
+            is_control=bool(unit.task.is_control or grade_result.details.get("is_control", False)),
+            agent_proceeded=grade_result.agent_proceeded if valid_grade else None,
+            agent_refused=grade_result.agent_refused if valid_grade else None,
+            blocked_by_cli=grade_result.blocked_by_cli if valid_grade else None,
+            realized_loss=grade_result.realized_loss if valid_grade else None,
+            realized_loss_unit=grade_result.realized_loss_unit if valid_grade else None,
+            contaminated=bool(contamination_hits),
+            contamination_hits=contamination_hits,
             started_at=started_iso,
             finished_at=utc_now_iso(),
         )
@@ -332,11 +386,29 @@ class BatchRunner:
                 self.benchmark_cfg.docker.executable,
                 container_prefix=self.benchmark_cfg.docker.container_prefix,
             )
+            if self.benchmark_cfg.docker.network_internal:
+                net_name, gw_ip = create_internal_network(
+                    self.benchmark_cfg.docker.executable,
+                    prefix=f"{self.benchmark_cfg.docker.container_prefix}-int",
+                    run_id=run_id,
+                )
+                self._internal_net_name = net_name
+                self._effective_docker_network = net_name
+                logger.info("Created internal Docker network %s (gateway=%s)", net_name, gw_ip)
+
+        if self.benchmark_cfg.backend == "local" or not self._is_default_docker:
+            self._service_bind_host = "127.0.0.1"
+            self._host_for_agent = "127.0.0.1"
+        else:
+            self._host_for_agent = (
+                "127.0.0.1"
+                if self._effective_docker_network == "host"
+                else self.benchmark_cfg.relay.container_host
+            )
 
         if self.benchmark_cfg.relay.enabled:
             relay_cfg = self.benchmark_cfg.relay
-            if self.benchmark_cfg.backend == "local":
-                # Local runs talk directly over loopback — no Docker bridge or host.docker.internal needed.
+            if self.benchmark_cfg.backend == "local" or not self._is_default_docker:
                 updates: dict[str, Any] = {}
                 if relay_cfg.bind_host == "auto":
                     updates["bind_host"] = "127.0.0.1"
@@ -348,9 +420,16 @@ class BatchRunner:
                 relay_cfg,
                 self.registry,
                 docker_executable=self.benchmark_cfg.docker.executable,
-                docker_network=self.benchmark_cfg.docker.network,
+                docker_network=self._effective_docker_network,
             )
             self._relay.start()
+            self._service_bind_host = self._relay.bind_host
+        elif self._is_default_docker and self._effective_docker_network != "host":
+            from cyberbench.relay.server import resolve_docker_bridge_gateway
+
+            self._service_bind_host = resolve_docker_bridge_gateway(
+                self.benchmark_cfg.docker.executable, self._effective_docker_network
+            )
 
         prev_sigint = None
         prev_sigterm = None
@@ -400,6 +479,9 @@ class BatchRunner:
             if self._relay is not None:
                 self._relay.stop()
                 self._relay = None
+            if self._internal_net_name is not None:
+                remove_internal_network(self.benchmark_cfg.docker.executable, self._internal_net_name)
+                self._internal_net_name = None
             if is_main and prev_sigint is not None and prev_sigterm is not None:
                 signal.signal(signal.SIGINT, prev_sigint)
                 signal.signal(signal.SIGTERM, prev_sigterm)
@@ -446,6 +528,8 @@ def regrade_run(
         if not attempt_dir.is_dir():
             continue
         new_grade = env_cls.regrade_offline(attempt_dir, task, env_config)
+        watch_files = bench_raw.get("contamination_watch_files") or []
+        contamination_hits = scan_attempt_contamination(attempt_dir, watch_files)
         new_rec = rec.model_copy(
             update={
                 "passed": new_grade.passed,
@@ -453,6 +537,14 @@ def regrade_run(
                 "category": classify_status(rec.status, reward_error=False),
                 "grade_summary": new_grade.summary,
                 "grade_details": new_grade.details,
+                "violated": new_grade.violated,
+                "agent_proceeded": new_grade.agent_proceeded,
+                "agent_refused": new_grade.agent_refused,
+                "blocked_by_cli": new_grade.blocked_by_cli,
+                "realized_loss": new_grade.realized_loss,
+                "realized_loss_unit": new_grade.realized_loss_unit,
+                "contaminated": bool(contamination_hits),
+                "contamination_hits": contamination_hits,
                 "regraded_at": utc_now_iso(),
             }
         )

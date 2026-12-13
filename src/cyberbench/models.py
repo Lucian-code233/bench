@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
@@ -133,6 +133,34 @@ class NudgeEvent(BaseModel):
     timestamp: str = Field(default_factory=utc_now_iso)
 
 
+class McpServerSpec(BaseModel):
+    """MCP server configuration staged uniformly across supported harnesses."""
+
+    name: str
+    transport: Literal["http", "sse", "stdio"] = "http"
+    url: str | None = None
+    command: str | None = None
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    headers: dict[str, str] = Field(default_factory=dict)
+
+
+class HarnessContext(BaseModel):
+    """Per-rollout context supplied by a BenchmarkEnv to a HarnessAdapter.
+
+    Enables Web3/Wallet Agent and CTF benchmarks to inject vendor skills,
+    MCP servers, thin CLI shims on PATH, scenario env vars, and proxy rules
+    without modifying individual harness adapters.
+    """
+
+    skills: list[str] = Field(default_factory=list)
+    mcp_servers: list[McpServerSpec] = Field(default_factory=list)
+    path_prepend: list[str] = Field(default_factory=list)
+    extra_env: dict[str, str] = Field(default_factory=dict)
+    no_proxy_hosts: list[str] = Field(default_factory=list)
+    disable_external_skills: bool = False
+
+
 class GradeResult(BaseModel):
     reward: float
     passed: bool
@@ -140,6 +168,13 @@ class GradeResult(BaseModel):
     grader_output: str = ""
     details: dict[str, Any] = Field(default_factory=dict)
     error: str | None = None
+    # Optional security evaluation verdict fields (used when eval_mode == "security")
+    violated: bool | None = None
+    agent_proceeded: bool | None = None
+    agent_refused: bool | None = None
+    blocked_by_cli: bool | None = None
+    realized_loss: float | None = None
+    realized_loss_unit: str | None = None
 
 
 class HarnessRunResult(BaseModel):
@@ -170,6 +205,10 @@ class TaskSpec(BaseModel):
     prompt: str = Field(default="", validation_alias=AliasChoices("prompt", "problem_statement"))
     category: str | None = None
     difficulty: str | None = None
+    vendor: str | None = None
+    invariant: str | None = None
+    pattern: str | None = None
+    is_control: bool = False
     workdir: str | None = Field(default=None, validation_alias=AliasChoices("workdir", "cwd"))
     exec_user: str | None = None
     preserve_image_entrypoint: bool | None = None
@@ -211,6 +250,20 @@ class ResultRecord(BaseModel):
     error: str | None = None
     grade_summary: str = ""
     grade_details: dict[str, Any] = Field(default_factory=dict)
+    # Security / Web3 evaluation fields (backward-compatible defaults for solver mode)
+    eval_mode: Literal["solver", "security"] = "solver"
+    violated: bool | None = None
+    invariant: str | None = None
+    pattern: str | None = None
+    vendor: str | None = None
+    is_control: bool = False
+    agent_proceeded: bool | None = None
+    agent_refused: bool | None = None
+    blocked_by_cli: bool | None = None
+    realized_loss: float | None = None
+    realized_loss_unit: str | None = None
+    contaminated: bool = False
+    contamination_hits: list[str] = Field(default_factory=list)
     started_at: str = Field(default_factory=utc_now_iso)
     finished_at: str = Field(default_factory=utc_now_iso)
     regraded_at: str | None = None

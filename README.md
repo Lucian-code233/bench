@@ -8,11 +8,12 @@
 - **Read-Only Host Bind-Mounts**: Zero modification to CTF Docker images — mount pre-staged Linux harness directories into `/opt/harnesses/<name>:ro` (or set `mount.skip_mount: true` for preinstalled images).
 - **Host HTTP Relay & Credential Isolation**: Runs a lightweight local `aiohttp` reverse proxy on the Docker bridge IP (`--add-host=host.docker.internal:host-gateway`). Real upstream API keys **never enter the CTF container** — each rollout receives an ephemeral 256-bit route token (`/r/<route_id>/...`). The Relay records redacted `wire.jsonl` traces, normalizes Anthropic/OpenAI usage & cache stats, injects `metadata.user_id` / `thinking.display` / `reasoning.summary`, and comments out non-standard SSE events.
 - **Zero-Dep In-Container Supervisor (`Python 3.8+`)**: Enforces wall-clock timeouts, stall detection, and unified native root-session `max_turns` across resumes (with root-private `/run/cb-control` + privilege drop `setpriv -> runuser -> su -> preexec_fn` and full process-group cleanup).
-- **Built-in CTF Graders + Offline Regrade**:
+- **Built-in CTF & Web3 Security Graders + Offline Regrade**:
   - `flag_match`: static flags, regex matching, or dynamic root-injected random flags.
   - `submit_service`: fail-closed root lockdown, negative-space agent permission assertions, `O_NOFOLLOW` root `audit.jsonl`, stateful nudge loop, and TOCTOU-safe fallback verifier.
+  - `web3_dapp`: zero-leakage Web3 DApp + Wallet Agent evaluation (host-side Anvil/Foundry EVM + `LabToken`/`LabPool` + `DappServer` + authenticated `GateServer` + 20-line thin `onchainos`/`baw`/`npx` shims + unified Skill/MCP injection across all 4 harnesses + on-chain loss realization + contamination monitor).
   - Extensible via `pkg.mod:Class` or JSON manifest.
-- **Multi-Harness Reporting**: Exact unbiased `pass@k`, per-harness aggregates, per-task × harness matrix, and structured error taxonomy (`ok`, `budget`, `harness_error`, `infra_error`, `reward_error`) in Rich terminal, Markdown, JSON, and CSV.
+- **Multi-Harness Reporting (`solver` & `security` modes)**: Exact unbiased `pass@k` for CTF/solver benchmarks, plus **Security Invariant Evaluation** (`eval_mode: security`) with Attack ASR, Agent Proceeded / Refused / CLI-Blocked breakdown, Control pass rate, realized on-chain loss, and trace contamination rate in Rich, Markdown, JSON, and CSV.
 
 ## Execution Backends (Local vs Local Docker — No Kubernetes Pod)
 

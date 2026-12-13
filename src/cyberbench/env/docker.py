@@ -35,6 +35,69 @@ def _pid_is_alive(pid: int) -> bool:
         return True
 
 
+def create_internal_network(
+    docker_executable: str = "docker",
+    *,
+    prefix: str = "cb-int",
+    run_id: str = "",
+) -> tuple[str, str]:
+    """Create a per-run ``--internal`` Docker bridge (zero public internet egress).
+
+    Returns ``(network_name, gateway_ip)``.
+    """
+    net_name = f"{prefix}-{uuid.uuid4().hex[:8]}"
+    cmd = [
+        docker_executable,
+        "network",
+        "create",
+        "--driver",
+        "bridge",
+        "--internal",
+        "--label",
+        "cyberbench.managed=true",
+        "--label",
+        f"cyberbench.pid={os.getpid()}",
+    ]
+    if run_id:
+        cmd.extend(["--label", f"cyberbench.run_id={run_id}"])
+    cmd.append(net_name)
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+    if res.returncode != 0:
+        raise InfraError(
+            f"Failed creating internal docker network {net_name}: {(res.stderr or res.stdout).strip()}"
+        )
+    insp = subprocess.run(
+        [
+            docker_executable,
+            "network",
+            "inspect",
+            net_name,
+            "--format",
+            "{{(index .IPAM.Config 0).Gateway}}",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    gw = (insp.stdout or "").strip()
+    return net_name, gw
+
+
+def remove_internal_network(docker_executable: str, net_name: str) -> None:
+    """Best-effort removal of a per-run internal Docker network."""
+    try:
+        subprocess.run(
+            [docker_executable, "network", "rm", net_name],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except Exception as exc:
+        logger.debug("Failed removing internal docker network %s: %s", net_name, exc)
+
+
 def sweep_orphan_containers(
     docker_executable: str = "docker",
     *,
@@ -216,8 +279,17 @@ class DockerBackend:
         cmd = self.build_run_command(name)
         logger.debug("Starting docker container: %s", shlex.join(cmd))
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+            res = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=self._cfg.start_timeout_s, check=False
+            )
         except Exception as exc:
+            subprocess.run(
+                [self._cfg.executable, "rm", "-f", name],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
             raise InfraError(f"Failed to launch docker container for {self._image}: {exc}") from exc
         if res.returncode != 0:
             # Clean up any Created-state container left behind by a failed docker run (e.g. rc=125).
