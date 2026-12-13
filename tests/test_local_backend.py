@@ -95,7 +95,7 @@ def test_local_backend_isolate_workdir_and_timeout_kills_process_group(tmp_path:
                 if stat_file.is_file() and " Z " in stat_file.read_text(encoding="utf-8", errors="ignore"):
                     dead = True
                     break
-            except ProcessLookupError:
+            except (ProcessLookupError, FileNotFoundError):
                 dead = True
                 break
             time.sleep(0.05)

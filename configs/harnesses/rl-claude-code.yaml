@@ -1,0 +1,26 @@
+name: rl-claude-code
+harness: claude-code
+model: claude-sonnet-4-6
+gateway:
+  base_url: http://mimorouter.llmcore.ai.srv
+  api_key_env: ANTHROPIC_API_KEY
+  api_protocol: anthropic
+  auth_header: auto
+  timeout_s: 600
+mount:
+  skip_mount: true
+budget:
+  max_turns: 30
+  run_timeout_s: 900
+  stall_timeout_s: 300
+  max_nudges: 0
+  disable_nudge: true
+options:
+  effort: high
+  context_limit: 200000
+  output_limit: 16384
+  escape_leading_slash: true
+  disallowed_tools:
+    - WebSearch
+  extra_env:
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1"

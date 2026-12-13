@@ -228,7 +228,7 @@ def test_supervisor_enforces_timeout_and_kills_child_process_group(tmp_path: Pat
             if stat_file.is_file() and " Z " in stat_file.read_text(encoding="utf-8", errors="ignore"):
                 dead = True
                 break
-        except ProcessLookupError:
+        except (ProcessLookupError, FileNotFoundError):
             dead = True
             break
         time.sleep(0.05)

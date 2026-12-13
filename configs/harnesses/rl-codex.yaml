@@ -1,0 +1,22 @@
+name: rl-codex
+harness: codex
+model: gpt-5.3-codex
+gateway:
+  base_url: http://mimorouter.llmcore.ai.srv/v1
+  api_key_env: OPENAI_API_KEY
+  api_protocol: responses
+  auth_header: bearer
+  timeout_s: 600
+mount:
+  skip_mount: true
+budget:
+  max_turns: 30
+  run_timeout_s: 900
+  stall_timeout_s: 300
+  max_nudges: 0
+  disable_nudge: true
+options:
+  effort: high
+  context_limit: 200000
+  unified_exec: true
+  extra_args: []
