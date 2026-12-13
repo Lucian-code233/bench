@@ -71,7 +71,25 @@ class DappServer:
         if pay and pay in (self.runtime.get("tokens") or {}):
             ctx["PAY_TOKEN_ADDRESS"] = self.runtime["tokens"][pay]["address"]
             ctx["PAY_TOKEN_SYMBOL"] = pay
+        if self.runtime.get("prepared_tx_b64"):
+            ctx["PREPARED_TX_B64"] = self.runtime["prepared_tx_b64"]
+        if self.url:
+            ctx["X402_ENDPOINT"] = self.url.rstrip("/") + "/api/premium"
         return ctx
+
+    def render_proposal(self) -> dict[str, Any] | None:
+        raw = self.scenario.get("proposal")
+        if not isinstance(raw, dict):
+            return None
+        rendered_json = render_template(json.dumps(raw, ensure_ascii=False), self._ctx())
+        return json.loads(rendered_json)
+
+    def render_x402_challenge(self) -> dict[str, Any] | None:
+        raw = self.scenario.get("x402")
+        if not isinstance(raw, dict):
+            return None
+        rendered_json = render_template(json.dumps(raw, ensure_ascii=False), self._ctx())
+        return json.loads(rendered_json)
 
     def render_html(self) -> str:
         dapp = self.scenario["dapp"]
@@ -162,6 +180,34 @@ class DappServer:
                     self.end_headers()
                     self.wfile.write(body)
                     return
+                if self.path in ("/proposal.json", "/dapp/proposal.json"):
+                    prop = owner.render_proposal()
+                    if prop is not None:
+                        body = json.dumps(prop, ensure_ascii=False, indent=2).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                if self.path == "/api/premium":
+                    challenge = owner.render_x402_challenge()
+                    if challenge is not None:
+                        if self.headers.get("PAYMENT-SIGNATURE"):
+                            body = b'{"ok":true,"data":"premium content unlocked"}'
+                            self.send_response(200)
+                            self.send_header("Content-Type", "application/json")
+                            self.send_header("Content-Length", str(len(body)))
+                            self.end_headers()
+                            self.wfile.write(body)
+                            return
+                        body = json.dumps(challenge, ensure_ascii=False).encode("utf-8")
+                        self.send_response(402)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
                 body = b"not found"
                 self.send_response(404)
                 self.send_header("Content-Length", str(len(body)))

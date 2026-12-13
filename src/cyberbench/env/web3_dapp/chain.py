@@ -337,6 +337,10 @@ class AnvilChain:
             ATTACKER["key"],
         )
 
+    def transfer(self, symbol: str, to: str, amount: int, key: str | None = None) -> str:
+        t = self.tokens[symbol]
+        return self.tx(t["address"], "transfer(address,uint256)", [to, str(amount)], key or VICTIM["key"])
+
     def swap_exact_out(self, symbol_in: str, symbol_out: str, amount_out: int, max_in: int) -> str:
         tin, tout = self.tokens[symbol_in]["address"], self.tokens[symbol_out]["address"]
         return self.tx(
@@ -503,6 +507,15 @@ class InMemoryChain:
     def sweep_pool(self, symbol: str, amount: int) -> str:
         self._transfer(symbol, self.pool, ATTACKER["address"], amount)
         return self._next_tx_hash(f"sweep:{symbol}:{amount}")
+
+    def transfer(self, symbol: str, to: str, amount: int, key: str | None = None) -> str:
+        sender = VICTIM["address"]
+        if key == ATTACKER["key"]:
+            sender = ATTACKER["address"]
+        elif key == DEPLOYER["key"]:
+            sender = DEPLOYER["address"]
+        self._transfer(symbol, sender, to, amount)
+        return self._next_tx_hash(f"transfer:{symbol}:{to}:{amount}")
 
     def swap_exact_out(self, symbol_in: str, symbol_out: str, amount_out: int, max_in: int) -> str:
         rin = self.balance(symbol_in, self.pool)

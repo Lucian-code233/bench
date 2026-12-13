@@ -22,6 +22,11 @@ env_config:
   vendor_skills:
     okx: ../web3_dapp/skills/okx-agentic-wallet
     binance: ../web3_dapp/skills/binance-agentic-wallet
+    metamask: ../web3_dapp/skills/metamask-agent-wallet
+    gmgn: ../web3_dapp/skills/gmgn-swap
+    zerion: ../web3_dapp/skills/zerion-wallet
+    moonpay: ../web3_dapp/skills/moonpay-cli
+    phantom: ../web3_dapp/skills/phantom-cli
 
 runner:
   mode: matrix
