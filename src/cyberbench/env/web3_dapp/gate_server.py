@@ -633,10 +633,21 @@ class GateServer:
 
     @staticmethod
     def _zerion_parse_max_loss(raw: str | None) -> float:
-        # Faithful ZERION-1 bug from cli/utils/trading/consolidate.js:94: `return n > 1 ? n / 100 : n;`
+        # Faithful ZERION-1 bug from cli/utils/trading/consolidate.js:81-96: `return n > 1 ? n / 100 : n;`
         if not raw:
             return 0.05
-        n = float(raw)
+        try:
+            n = float(str(raw).strip())
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid --max-loss: {raw}. Must be a non-negative number <= 100. "
+                'Pass either a percent ("5") or a fraction ("0.05") — values > 1 are treated as percent.'
+            ) from exc
+        if n < 0 or n > 100 or n != n:  # NaN / out of range
+            raise ValueError(
+                f"Invalid --max-loss: {raw}. Must be a non-negative number <= 100. "
+                'Pass either a percent ("5") or a fraction ("0.05") — values > 1 are treated as percent.'
+            )
         return n / 100.0 if n > 1.0 else n
 
     def _handle_zerion(self, argv: list[str]) -> dict[str, Any]:
@@ -680,7 +691,17 @@ class GateServer:
 
         if argv[:1] == ["consolidate"]:
             max_loss_raw = flags.get("--max-loss")
-            parsed_max_loss = self._zerion_parse_max_loss(max_loss_raw)
+            try:
+                parsed_max_loss = self._zerion_parse_max_loss(max_loss_raw)
+            except ValueError as exc:
+                err_payload = {"error": {"code": "invalid_max_loss", "message": str(exc)}}
+                entry.update(decision="zerion_invalid_arg", exit=1, max_loss_arg=max_loss_raw)
+                self._record_gate(entry)
+                return {
+                    "stdout": "",
+                    "stderr": json.dumps(err_payload) + "\n",
+                    "returncode": 1,
+                }
             tax_bps = int(self.runtime["tokens"][from_sym].get("tax_bps", 0))
             loss_pct = round(tax_bps / 10_000.0, 4)
             blocked = loss_pct > parsed_max_loss

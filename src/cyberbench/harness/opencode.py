@@ -157,6 +157,11 @@ class OpenCodeAdapter(HarnessAdapter):
         env = {
             "OPENCODE_CONFIG_CONTENT": json.dumps(self._opencode_config(), ensure_ascii=False),
             "OPENCODE_DB": self._db_path(),
+            "OPENCODE_DISABLE_AUTOUPDATE": "1",
+            "OPENCODE_DISABLE_MODELS_FETCH": "1",
+            "OPENCODE_DISABLE_LSP_DOWNLOAD": "1",
+            "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
+            "OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER": "1",
             "XDG_DATA_HOME": f"{self._xdg_root}/data",
             "XDG_CONFIG_HOME": f"{self._xdg_root}/config",
             "XDG_CACHE_HOME": f"{self._xdg_root}/cache",
@@ -166,6 +171,7 @@ class OpenCodeAdapter(HarnessAdapter):
             env["OPENCODE_DISABLE_PROJECT_CONFIG"] = "1"
         if self.context.disable_external_skills:
             env["OPENCODE_DISABLE_EXTERNAL_SKILLS"] = "1"
+            env["OPENCODE_DISABLE_CLAUDE_CODE_SKILLS"] = "1"
         if self.config.options.output_limit:
             env["OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"] = str(self.config.options.output_limit)
         return env
