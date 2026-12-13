@@ -5,6 +5,7 @@ __pycache__/
 .ruff_cache/
 runs/
 outputs/
+targets/
 *.egg-info/
 dist/
 build/
