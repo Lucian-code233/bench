@@ -436,9 +436,11 @@ class HarnessAdapter(ABC):
         self._total_turns = count
         self._last_report = report
 
-        # Collect stdout (and stderr) from container.
+        # Collect stdout (and stderr) from container (verbose thinking streams can exceed 4 MiB).
         try:
-            raw_stdout = read_text_from(self.backend, self._output_file, as_root=False)
+            raw_stdout = read_text_from(
+                self.backend, self._output_file, as_root=False, max_bytes=64 * 1024 * 1024
+            )
         except FileNotFoundError:
             raw_stdout = ""
         events = self._parse_ndjson(raw_stdout)
@@ -473,7 +475,7 @@ class HarnessAdapter(ABC):
             (self._stderr_file, f"{self.NAME}.turn{turn_idx}.stderr.log"),
         ]:
             try:
-                text = read_text_from(self.backend, src, as_root=False)
+                text = read_text_from(self.backend, src, as_root=False, max_bytes=64 * 1024 * 1024)
                 (self.attempt_dir / dst_name).write_text(self.registry.scrub_text(text), encoding="utf-8")
             except FileNotFoundError:
                 pass
@@ -488,7 +490,9 @@ class HarnessAdapter(ABC):
         for container_path, rel_name in self._session_artifacts():
             dest = sess_out_root / rel_name
             try:
-                self.backend.copy_out(container_path, dest, as_root=False, timeout=60)
+                self.backend.copy_out(
+                    container_path, dest, as_root=False, timeout=60, max_bytes=64 * 1024 * 1024
+                )
                 # Defense-in-depth: remove any credential file if copied inside a session dir.
                 if dest.is_dir():
                     for p in list(dest.rglob("*")):
