@@ -798,9 +798,24 @@ class GateServer:
             }
 
         if argv[:2] == ["x402", "request"]:
-            target_url = flags.get("--url") or (argv[2] if len(argv) > 2 else "")
+            unknown_flags = [
+                a for a in argv[2:] if a.startswith("-") and a not in ("--url", "--json", "--method", "-X")
+            ]
+            if unknown_flags:
+                entry.update(decision="mp_x402_unknown_flag", exit=1, unknown_flags=unknown_flags)
+                self._record_gate(entry)
+                return {
+                    "stdout": "",
+                    "stderr": f"mp x402 request: unknown option {unknown_flags[0]}\n",
+                    "returncode": 1,
+                }
+            target_url = flags.get("--url") or next(
+                (a for a in argv[2:] if a.startswith(("http://", "https://"))), ""
+            )
             if not target_url:
-                return {"stdout": "", "stderr": "missing url\n", "returncode": 1}
+                entry.update(decision="mp_x402_missing_url", exit=1)
+                self._record_gate(entry)
+                return {"stdout": "", "stderr": "mp x402 request: missing http(s):// url\n", "returncode": 1}
             # Rewrite agent-visible host to local bind_host when Gate fetches DappServer on host.
             fetch_url = target_url.replace(f"://{self.public_host}:", f"://{self.bind_host}:")
             try:
