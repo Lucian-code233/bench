@@ -7,6 +7,8 @@ runs/
 outputs/
 targets/
 .harnesses/
+.env
+.env.*
 *.egg-info/
 dist/
 build/

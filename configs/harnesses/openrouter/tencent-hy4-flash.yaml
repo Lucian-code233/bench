@@ -1,12 +1,12 @@
-# OpenRouter model slot 3 — fill in `model` (OpenRouter slug) and API key (or OPENROUTER_API_KEY env).
-name: openrouter-model-3
+# OpenRouter: Tencent HY4 Flash (open-weight, 1M ctx, tools + reasoning)
+# API key is read from OPENROUTER_API_KEY (stored on rl in gitignored .env.openrouter, never committed).
+name: or-tencent-hy4-flash
 harness: pi
-model: ""  # TODO: fill OpenRouter model slug, e.g. "google/gemini-2.5-pro"
+model: tencent/hy4-flash
 gateway:
   base_url: https://openrouter.ai/api/v1
-  api_key: ""  # TODO: paste sk-or-v1-... here OR leave empty and export OPENROUTER_API_KEY
   api_key_env: OPENROUTER_API_KEY
-  api_protocol: chat  # chat | responses | anthropic
+  api_protocol: chat
   auth_header: bearer
   extra_headers:
     HTTP-Referer: https://github.com/Lucian-code233/bench

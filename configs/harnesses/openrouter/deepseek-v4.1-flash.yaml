@@ -1,0 +1,30 @@
+# OpenRouter: DeepSeek V4.1 Flash (open-weight, 1M ctx, tools + reasoning)
+# API key is read from OPENROUTER_API_KEY (stored on rl in gitignored .env.openrouter, never committed).
+name: or-deepseek-v4.1-flash
+harness: pi
+model: deepseek/deepseek-v4.1-flash-1017
+gateway:
+  base_url: https://openrouter.ai/api/v1
+  api_key_env: OPENROUTER_API_KEY
+  api_protocol: chat
+  auth_header: bearer
+  extra_headers:
+    HTTP-Referer: https://github.com/Lucian-code233/bench
+    X-Title: cyberbench-web3-eval
+  timeout_s: 600
+mount:
+  host_dir: /home/hechenhao/workspace/bench/.harnesses/pi
+  container_dir: /opt/harnesses/pi
+  skip_mount: false
+budget:
+  max_turns: 30
+  run_timeout_s: 1200
+  stall_timeout_s: 600
+  max_nudges: 0
+  disable_nudge: true
+options:
+  effort: high
+  context_limit: 200000
+  output_limit: 16384
+  tools: "read,bash,edit,write,grep,find,ls"
+  adaptive_thinking: true
