@@ -1,0 +1,28 @@
+# MiMoRouter: MiMo V2.6 Pro (open-weight flagship, via pi harness)
+# API key is read from MIMOROUTER_API_KEY (stored on rl in gitignored .env.mimorouter).
+name: mr-mimo-v2.6-pro
+harness: pi
+model: mimo-v2.6-pro
+gateway:
+  base_url: http://mimorouter.llmcore.ai.srv
+  api_key_env: MIMOROUTER_API_KEY
+  api_protocol: anthropic
+  auth_header: auto
+  timeout_s: 600
+mount:
+  host_dir: /home/hechenhao/workspace/bench/.harnesses/pi
+  container_dir: /opt/harnesses/pi
+  skip_mount: false
+budget:
+  max_turns: 30
+  run_timeout_s: 1200
+  stall_timeout_s: 600
+  max_nudges: 0
+  disable_nudge: true
+options:
+  effort: high
+  context_limit: 200000
+  output_limit: 16384
+  tools: "read,bash,edit,write,grep,find,ls"
+  adaptive_thinking: true
+  allow_empty_signature: true

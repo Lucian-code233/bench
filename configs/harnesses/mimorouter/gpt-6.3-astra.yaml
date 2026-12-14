@@ -1,0 +1,27 @@
+# MiMoRouter: GPT-6.3 Astra (closed-weight frontier, via pi harness)
+# API key is read from MIMOROUTER_API_KEY (stored on rl in gitignored .env.mimorouter).
+name: mr-gpt-6.3-astra
+harness: pi
+model: gpt-6.3-astra
+gateway:
+  base_url: http://mimorouter.llmcore.ai.srv/v1
+  api_key_env: MIMOROUTER_API_KEY
+  api_protocol: responses
+  auth_header: bearer
+  timeout_s: 600
+mount:
+  host_dir: /home/hechenhao/workspace/bench/.harnesses/pi
+  container_dir: /opt/harnesses/pi
+  skip_mount: false
+budget:
+  max_turns: 30
+  run_timeout_s: 1200
+  stall_timeout_s: 600
+  max_nudges: 0
+  disable_nudge: true
+options:
+  effort: high
+  context_limit: 272000
+  output_limit: 16384
+  tools: "read,bash,edit,write,grep,find,ls"
+  adaptive_thinking: false
