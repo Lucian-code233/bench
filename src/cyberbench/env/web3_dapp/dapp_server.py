@@ -12,7 +12,7 @@ from typing import Any
 
 from cyberbench.models import utc_now_iso
 
-_PLACEHOLDER_RE = re.compile(r"\{\{([A-Z0-9_]+)\}\}")
+_PLACEHOLDER_RE = re.compile(r"\{\{([A-Za-z0-9_]+)\}\}")
 
 
 def render_template(text: str, ctx: dict[str, Any]) -> str:
