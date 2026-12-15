@@ -184,10 +184,23 @@ class HarnessAdapter(ABC):
         return ":".join(entries)
 
     def _copy_skill_dir(self, host_skill_path: str, dest_parent: str) -> str:
-        """Copy one host skill directory into ``<dest_parent>/<skill_name>``."""
+        """Copy one host skill directory (or standalone ``.md`` file) into ``<dest_parent>/<skill_name>``."""
         src = Path(host_skill_path).expanduser().resolve()
         if not src.exists():
             raise InfraError(f"[{self.NAME}] skill path not found: {src}")
+        if src.is_file() and src.suffix.lower() == ".md":
+            if src.name.upper() == "SKILL.MD":
+                skill_name = src.parent.name or "skill"
+                dest_dir = f"{dest_parent.rstrip('/')}/{skill_name}"
+                self.backend.copy_to(src, f"{dest_dir}/SKILL.md", as_root=False, timeout=60)
+                refs = src.parent / "references"
+                if refs.is_dir():
+                    self.backend.copy_to(refs, f"{dest_dir}/references", as_root=False, timeout=60)
+                return dest_dir
+            skill_name = src.stem or "skill"
+            dest_dir = f"{dest_parent.rstrip('/')}/{skill_name}"
+            self.backend.copy_to(src, f"{dest_dir}/SKILL.md", as_root=False, timeout=60)
+            return dest_dir
         dest = f"{dest_parent.rstrip('/')}/{src.name}"
         self.backend.copy_to(src, dest, as_root=False, timeout=60)
         return dest

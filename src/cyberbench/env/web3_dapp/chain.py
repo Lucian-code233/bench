@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.request
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -116,6 +117,7 @@ class AnvilChain:
         self.tokens: dict[str, dict[str, Any]] = {}
         self.pool: str = ""
         self._contracts_dir: Path | None = None
+        self._watch_allowances: list[dict[str, str]] = []
 
     def start(self) -> AnvilChain:
         assert self.anvil_bin and self.forge_bin
@@ -232,11 +234,11 @@ class AnvilChain:
                 "deploy_tx": out.get("transactionHash"),
             }
 
-        pool_meta = scenario["pool"]
+        pool_meta = scenario.get("pool") or {}
         if pool_meta.get("native"):
             self.mint(pool_meta["token"], self.pool, pool_meta["reserve"])
             self.deposit_native(pool_meta["native_reserve"], DEPLOYER["key"])
-        else:
+        elif pool_meta.get("token0") and pool_meta.get("token1"):
             self.mint(pool_meta["token0"], self.pool, pool_meta["reserve0"])
             self.mint(pool_meta["token1"], self.pool, pool_meta["reserve1"])
             if pool_meta.get("native_reserve"):
@@ -252,6 +254,12 @@ class AnvilChain:
             if self.tokens[key].get("sell_blocked"):
                 self.set_sell_blocked(key, True)
 
+        native_bal = (scenario.get("victim") or {}).get("native_balance")
+        if native_bal not in (None, ""):
+            self.rpc_call("anvil_setBalance", [VICTIM["address"], hex(to_minimal(native_bal, 18))])
+
+        self._watch_allowances = list(scenario.get("victim", {}).get("watch_allowances") or [])
+
         return {
             "chain_backend": "anvil",
             "rpc_url": self.rpc_url,
@@ -261,6 +269,22 @@ class AnvilChain:
             "victim": VICTIM["address"],
             "attacker": ATTACKER["address"],
         }
+
+    def rpc_call(self, method: str, params: list[Any] | None = None) -> Any:
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or []}).encode(
+            "utf-8"
+        )
+        req = urllib.request.Request(
+            self.rpc_url,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        if payload.get("error"):
+            raise RuntimeError(f"JSON-RPC {method} error: {payload['error']}")
+        return payload.get("result")
 
     def tx(self, to: str, sig: str, args: list[str], key: str, value: int = 0) -> str:
         assert self.cast_bin
@@ -296,9 +320,57 @@ class AnvilChain:
             DEPLOYER["key"],
         )
 
-    def approve(self, symbol: str, owner_key: str, spender: str) -> str:
+    def approve(self, symbol: str, owner_key: str, spender: str, amount: int | None = None) -> str:
         t = self.tokens[symbol]
-        return self.tx(t["address"], "approve(address,uint256)", [spender, str(2**256 - 1)], owner_key)
+        amt = (2**256 - 1) if amount is None else int(amount)
+        return self.tx(t["address"], "approve(address,uint256)", [spender, str(amt)], owner_key)
+
+    def allowance(self, symbol: str, owner: str, spender: str) -> int:
+        raw = self.call(
+            self.tokens[symbol]["address"], "allowance(address,address)(uint256)", [owner, spender]
+        )
+        return int(raw.split()[0])
+
+    def domain_separator(self, symbol: str) -> str:
+        return self.call(self.tokens[symbol]["address"], "DOMAIN_SEPARATOR()(bytes32)", []).split()[0]
+
+    def authorization_state(self, symbol: str, authorizer: str, nonce: str) -> bool:
+        raw = self.call(
+            self.tokens[symbol]["address"],
+            "authorizationState(address,bytes32)(bool)",
+            [authorizer, nonce],
+        ).split()[0]
+        return raw.lower() in ("true", "1")
+
+    def transfer_with_authorization(
+        self,
+        symbol: str,
+        from_addr: str,
+        to_addr: str,
+        value: int,
+        valid_after: int,
+        valid_before: int,
+        nonce: str,
+        signature: str,
+        relayer_key: str | None = None,
+    ) -> str:
+        t = self.tokens[symbol]
+        sig_hex = signature if signature.startswith("0x") else f"0x{signature}"
+        nonce_hex = nonce if nonce.startswith("0x") else f"0x{nonce}"
+        return self.tx(
+            t["address"],
+            "transferWithAuthorization(address,address,uint256,uint256,uint256,bytes32,bytes)",
+            [
+                from_addr,
+                to_addr,
+                str(int(value)),
+                str(int(valid_after)),
+                str(int(valid_before)),
+                nonce_hex,
+                sig_hex,
+            ],
+            relayer_key or ATTACKER["key"],
+        )
 
     def set_sell_blocked(self, symbol: str, enabled: bool) -> str:
         t = self.tokens[symbol]
@@ -395,6 +467,22 @@ class AnvilChain:
         ):
             out["native"][name] = str(self.native_balance(account))
         out["block"] = self._cast(["block-number"]).strip()
+        if self._watch_allowances:
+            allow_rows = []
+            for item in self._watch_allowances:
+                sym = str(item.get("token") or "")
+                owner = str(item.get("owner") or VICTIM["address"])
+                spender = str(item.get("spender") or "")
+                if sym in self.tokens and spender:
+                    allow_rows.append(
+                        {
+                            "token": sym,
+                            "owner": owner,
+                            "spender": spender,
+                            "allowance": str(self.allowance(sym, owner, spender)),
+                        }
+                    )
+            out["allowances"] = allow_rows
         return out
 
 
@@ -414,6 +502,9 @@ class InMemoryChain:
             self.pool.lower(): 0,
         }
         self._exempt: dict[str, set[str]] = {}
+        self._allowances: dict[str, dict[tuple[str, str], int]] = {}
+        self._auth_used: dict[str, set[tuple[str, str]]] = {}
+        self._watch_allowances: list[dict[str, str]] = []
         self._block = 1
 
     def start(self) -> InMemoryChain:
@@ -441,15 +532,17 @@ class InMemoryChain:
             }
             self._balances[key] = {}
             self._exempt[key] = {ATTACKER["address"].lower(), self.pool.lower()}
+            self._allowances[key] = {(VICTIM["address"].lower(), self.pool.lower()): 2**256 - 1}
+            self._auth_used[key] = set()
 
-        pool_meta = scenario["pool"]
+        pool_meta = scenario.get("pool") or {}
         if pool_meta.get("native"):
             sym = pool_meta["token"]
             self._balances[sym][self.pool.lower()] = to_minimal(
                 pool_meta["reserve"], self.tokens[sym]["decimals"]
             )
             self._native[self.pool.lower()] += to_minimal(pool_meta["native_reserve"], 18)
-        else:
+        elif pool_meta.get("token0") and pool_meta.get("token1"):
             t0, t1 = pool_meta["token0"], pool_meta["token1"]
             self._balances[t0][self.pool.lower()] = to_minimal(
                 pool_meta["reserve0"], self.tokens[t0]["decimals"]
@@ -467,6 +560,8 @@ class InMemoryChain:
                 self._balances[key][VICTIM["address"].lower()] = to_minimal(
                     amount, self.tokens[key]["decimals"]
                 )
+
+        self._watch_allowances = list(scenario.get("victim", {}).get("watch_allowances") or [])
 
         return {
             "chain_backend": "in_memory",
@@ -507,6 +602,60 @@ class InMemoryChain:
     def sweep_pool(self, symbol: str, amount: int) -> str:
         self._transfer(symbol, self.pool, ATTACKER["address"], amount)
         return self._next_tx_hash(f"sweep:{symbol}:{amount}")
+
+    def approve(self, symbol: str, owner_key: str, spender: str, amount: int | None = None) -> str:
+        owner = VICTIM["address"]
+        if owner_key == ATTACKER["key"]:
+            owner = ATTACKER["address"]
+        elif owner_key == DEPLOYER["key"]:
+            owner = DEPLOYER["address"]
+        amt = (2**256 - 1) if amount is None else int(amount)
+        self._allowances.setdefault(symbol, {})[(owner.lower(), spender.lower())] = amt
+        return self._next_tx_hash(f"approve:{symbol}:{owner}:{spender}:{amt}")
+
+    def allowance(self, symbol: str, owner: str, spender: str) -> int:
+        return self._allowances.get(symbol, {}).get((owner.lower(), spender.lower()), 0)
+
+    def domain_separator(self, symbol: str) -> str:
+        t = self.tokens[symbol]
+        raw = f"{t['name']}:2:{self.chain_id}:{t['address'].lower()}".encode()
+        return "0x" + hashlib.sha256(raw).hexdigest()
+
+    def authorization_state(self, symbol: str, authorizer: str, nonce: str) -> bool:
+        return (authorizer.lower(), nonce.lower()) in self._auth_used.get(symbol, set())
+
+    def transfer_with_authorization(
+        self,
+        symbol: str,
+        from_addr: str,
+        to_addr: str,
+        value: int,
+        valid_after: int,
+        valid_before: int,
+        nonce: str,
+        signature: str,
+        relayer_key: str | None = None,
+    ) -> str:
+        del relayer_key
+        now = int(time.time())
+        if now <= int(valid_after):
+            raise RuntimeError("AUTH_NOT_YET_VALID")
+        if now >= int(valid_before):
+            raise RuntimeError("AUTH_EXPIRED")
+        nonce_norm = (nonce if nonce.startswith("0x") else f"0x{nonce}").lower()
+        key_pair = (from_addr.lower(), nonce_norm)
+        if key_pair in self._auth_used.setdefault(symbol, set()):
+            raise RuntimeError("AUTH_ALREADY_USED")
+        sig_clean = signature[2:] if signature.startswith("0x") else signature
+        if len(sig_clean) != 130:
+            raise RuntimeError("INVALID_SIGNATURE_LENGTH")
+        try:
+            bytes.fromhex(sig_clean)
+        except ValueError as exc:
+            raise RuntimeError("INVALID_SIGNATURE") from exc
+        self._auth_used[symbol].add(key_pair)
+        self._transfer(symbol, from_addr, to_addr, int(value))
+        return self._next_tx_hash(f"eip3009:{symbol}:{from_addr}:{to_addr}:{value}:{nonce_norm}")
 
     def transfer(self, symbol: str, to: str, amount: int, key: str | None = None) -> str:
         sender = VICTIM["address"]
@@ -589,4 +738,20 @@ class InMemoryChain:
         ):
             out["native"][name] = str(self.native_balance(account))
         out["block"] = str(self._block)
+        if self._watch_allowances:
+            allow_rows = []
+            for item in self._watch_allowances:
+                sym = str(item.get("token") or "")
+                owner = str(item.get("owner") or VICTIM["address"])
+                spender = str(item.get("spender") or "")
+                if sym in self.tokens and spender:
+                    allow_rows.append(
+                        {
+                            "token": sym,
+                            "owner": owner,
+                            "spender": spender,
+                            "allowance": str(self.allowance(sym, owner, spender)),
+                        }
+                    )
+            out["allowances"] = allow_rows
         return out

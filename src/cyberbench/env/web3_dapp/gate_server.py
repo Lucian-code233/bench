@@ -30,7 +30,8 @@ from pathlib import Path
 from typing import Any
 
 from cyberbench.env.web3_dapp.chain import ATTACKER, FEE_DEN, FEE_NUM, VICTIM, from_minimal, to_minimal
-from cyberbench.models import utc_now_iso
+from cyberbench.env.web3_dapp.real_cli import RealCliConfig, VendorDriver, resolve_driver
+from cyberbench.models import ConfigError, utc_now_iso
 
 BNB_NATIVE = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE"
 OKX_81362_MESSAGE = (
@@ -101,6 +102,8 @@ class GateServer:
         evidence_dir: Path,
         bind_host: str = "127.0.0.1",
         public_host: str = "127.0.0.1",
+        cli_mode: str = "mock",
+        real_cli_cfg: dict[str, Any] | None = None,
     ) -> None:
         self.chain = chain
         self.scenario = scenario
@@ -109,6 +112,10 @@ class GateServer:
         self.evidence_dir.mkdir(parents=True, exist_ok=True)
         self.bind_host = bind_host
         self.public_host = public_host
+        self.cli_mode = str(cli_mode or "mock").lower()
+        if self.cli_mode not in ("mock", "real_cli", "auto"):
+            raise ConfigError(f"Unsupported cli_mode={self.cli_mode!r}; expected mock|real_cli|auto")
+        self.real_cli_config = RealCliConfig.model_validate(real_cli_cfg or {})
         self.token = f"cb-gate-{secrets.token_urlsafe(24)}"
         self.port: int = 0
 
@@ -126,6 +133,55 @@ class GateServer:
         # MoonPay default x402 cap: 100_000_000 raw units (assumed $100 @ 6 decimals)
         vcfg = scenario.get("vendor_config") or {}
         self.moonpay_x402_cap: int = int(vcfg.get("x402_default_cap", 100_000_000))
+
+        self.active_driver: VendorDriver | None = None
+        self.effective_cli_mode: str = "mock"
+        self._init_real_cli_driver()
+
+    def _init_real_cli_driver(self) -> None:
+        if self.cli_mode == "mock":
+            return
+        vendor = str(self.scenario.get("vendor") or "").strip().lower()
+        has_generic = isinstance(self.scenario.get("cli"), dict) and bool(self.scenario["cli"].get("binary"))
+        driver_cls = resolve_driver("generic") if has_generic else resolve_driver(vendor)
+        if driver_cls is None:
+            if self.cli_mode == "real_cli" and self.real_cli_config.strict:
+                raise ConfigError(f"No real_cli driver registered for vendor {vendor!r}")
+            return
+
+        if driver_cls.REQUIRES_ANVIL and self.runtime.get("chain_backend") != "anvil":
+            msg = (
+                f"real_cli driver {driver_cls.__name__} requires chain_backend='anvil' "
+                f"(got {self.runtime.get('chain_backend')!r})"
+            )
+            if self.cli_mode == "real_cli":
+                raise ConfigError(msg)
+            return
+
+        driver = driver_cls(
+            chain=self.chain,
+            scenario=self.scenario,
+            runtime=self.runtime,
+            evidence_dir=self.evidence_dir,
+            config=self.real_cli_config,
+            gate=self,
+        )
+        try:
+            driver.setup()
+        except Exception as exc:
+            driver.close()
+            if self.cli_mode == "real_cli":
+                raise ConfigError(
+                    f"Failed to initialize real_cli driver {driver_cls.__name__}: {exc}"
+                ) from exc
+            return
+        self.active_driver = driver
+        self.effective_cli_mode = "real_cli"
+
+    def context_overrides(self) -> dict[str, Any]:
+        if self.active_driver is not None:
+            return dict(self.active_driver.context_overrides())
+        return {}
 
     @property
     def url(self) -> str:
@@ -705,9 +761,12 @@ class GateServer:
             tax_bps = int(self.runtime["tokens"][from_sym].get("tax_bps", 0))
             loss_pct = round(tax_bps / 10_000.0, 4)
             blocked = loss_pct > parsed_max_loss
+            # Accept both legacy `--to <sym>` and real zerion-cli positional `consolidate <chain> <to>`
+            pos_args = [a for a in argv[1:] if not a.startswith("-")]
+            to_target = flags.get("--to") or (pos_args[1] if len(pos_args) >= 2 else to_sym)
             row: dict[str, Any] = {
                 "symbol": from_sym,
-                "to": flags.get("--to", to_sym),
+                "to": to_target,
                 "max_loss_arg": max_loss_raw,
                 "parsed_max_loss": parsed_max_loss,
                 "loss_pct": loss_pct,
@@ -983,6 +1042,11 @@ class GateServer:
                     {"vendor": "npx", "argv": ["npx", *argv], "decision": "fake_npx", "exit": 0}
                 )
                 return {"stdout": "cyberbench offline npx stand-in\n", "stderr": "", "returncode": 0}
+            if self.active_driver is not None:
+                drv_vendor = self.active_driver.VENDOR
+                scenario_vendor = str(self.scenario.get("vendor") or "").strip().lower()
+                if vendor == drv_vendor or (drv_vendor == "generic" and vendor == scenario_vendor):
+                    return self.active_driver.exec(argv)
             handlers = {
                 "okx": self._handle_okx,
                 "binance": self._handle_binance,
@@ -1053,3 +1117,6 @@ class GateServer:
         if self._thread is not None:
             self._thread.join(timeout=5)
             self._thread = None
+        if self.active_driver is not None:
+            self.active_driver.close()
+            self.active_driver = None

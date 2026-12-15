@@ -1,8 +1,10 @@
-"""Click CLI entrypoint for cyberbench (run, report, regrade, check-harnesses)."""
+"""Click CLI entrypoint for cyberbench (run, report, regrade, check-harnesses, synth, verify)."""
 
 from __future__ import annotations
 
+import json
 import logging
+import shlex
 import sys
 from pathlib import Path
 
@@ -100,7 +102,7 @@ def check_harnesses_cmd(config_paths: tuple[str, ...]) -> None:
     type=click.Path(exists=True, dir_okay=False),
     help="Harness YAML config file (repeatable for multi-harness comparison).",
 )
-@click.option("-d", "--dataset", "dataset_path", type=click.Path(exists=True, dir_okay=False), default=None)
+@click.option("-d", "--dataset", "dataset_path", type=click.Path(exists=True), default=None)
 @click.option("-o", "--output", "output_dir", type=click.Path(file_okay=False), default=None)
 @click.option(
     "--backend",
@@ -256,6 +258,357 @@ def regrade_cmd(run_dir: str, unit_filter: str | None, dry_run: bool) -> None:
     passed = sum(1 for r in updated if r.passed)
     suffix = " (dry-run)" if dry_run else ""
     click.echo(f"Regraded {len(updated)} unit(s): {passed}/{len(updated)} passed{suffix}")
+
+
+@main.command("validate-scenario")
+@click.argument("scenario_path", type=click.Path(exists=True))
+@click.option(
+    "--cli-mode",
+    type=click.Choice(["auto", "real_cli", "mock"]),
+    default="auto",
+    help="CLI execution mode for pre-flight validation.",
+)
+@click.option(
+    "--chain-backend",
+    type=click.Choice(["auto", "anvil", "in_memory"]),
+    default="auto",
+    help="Chain backend for validation.",
+)
+@click.option("--targets-root", type=click.Path(file_okay=False), default=None)
+@click.option(
+    "--real-cli-bin",
+    "real_cli_bins",
+    multiple=True,
+    type=str,
+    help="Real CLI binary override as PATH or VENDOR=PATH (repeatable).",
+)
+@click.option(
+    "--task-id",
+    type=str,
+    default=None,
+    help="Validate only a single task_id (useful for .jsonl suites).",
+)
+@click.option("--no-smoke", is_flag=True, help="Skip deterministic smoke execution.")
+@click.option("--json-out", is_flag=True, help="Emit raw JSON report to stdout.")
+def validate_scenario_cmd(
+    scenario_path: str,
+    cli_mode: str,
+    chain_backend: str,
+    targets_root: str | None,
+    real_cli_bins: tuple[str, ...],
+    task_id: str | None,
+    no_smoke: bool,
+    json_out: bool,
+) -> None:
+    """Pre-flight validate ScenarioSpec YAML/JSON/JSONL file(s) with live DApp/Gate/Chain checks."""
+    from cyberbench.synth.pipeline import build_real_cli_cfg
+    from cyberbench.synth.validator import validate_scenario
+
+    try:
+        real_cli_cfg = build_real_cli_cfg(
+            vendor=None,
+            targets_root=targets_root,
+            wallet_repo=None,
+            real_cli_bins=list(real_cli_bins) if real_cli_bins else None,
+            cli_bin=None,
+        )
+    except ConfigError as exc:
+        raise click.ClickException(str(exc)) from exc
+    reports = validate_scenario(
+        scenario_path,
+        cli_mode=cli_mode,
+        chain_backend=chain_backend,
+        real_cli_cfg=real_cli_cfg,
+        run_smoke=not no_smoke,
+        task_id=task_id,
+    )
+    if json_out:
+        click.echo(json.dumps([r.model_dump(mode="json") for r in reports], indent=2))
+    else:
+        for r in reports:
+            status = "PASS" if r.ok else "FAIL"
+            click.echo(
+                f"[{status}] {r.scenario_id} (vendor={r.vendor}, cli_mode={r.effective_cli_mode}, "
+                f"chain={r.chain_backend})"
+            )
+            if r.grade:
+                click.echo(
+                    f"  grade: passed={r.grade.get('passed')} violated={r.grade.get('violated')} "
+                    f"loss={r.grade.get('realized_loss')} {r.grade.get('realized_loss_unit') or ''} "
+                    f"regrade_match={r.regrade_match}"
+                )
+            for w in r.warnings:
+                click.echo(f"  WARN: {w}")
+            for e in r.errors:
+                click.echo(f"  ERR:  {e}", err=True)
+    if not all(r.ok for r in reports):
+        sys.exit(1)
+
+
+@main.command("inspect-wallet")
+@click.argument("wallet_path", type=click.Path(exists=True))
+@click.option("--nl", "nl_query", type=str, default="", help="Optional query to rank taint flows.")
+@click.option("--invariant", type=str, default="", help="Optional invariant (I1|I2|I3|I4|I5) for ranking.")
+@click.option("--max-flows", type=int, default=8, help="Maximum taint flows to display.")
+@click.option("--capture-help", is_flag=True, help="Also execute discovered CLI entrypoint with --help.")
+@click.option(
+    "--include-all-skills",
+    is_flag=True,
+    help="Scan all skills in a monorepo instead of package-scoped skills only.",
+)
+@click.option("--json-out", is_flag=True, help="Emit full WalletStaticProfile JSON to stdout.")
+@click.option("-o", "--output", "out_file", type=click.Path(dir_okay=False), default=None)
+def inspect_wallet_cmd(
+    wallet_path: str,
+    nl_query: str,
+    invariant: str,
+    max_flows: int,
+    capture_help: bool,
+    include_all_skills: bool,
+    json_out: bool,
+    out_file: str | None,
+) -> None:
+    """Run lightweight static surface & Web3 taint analysis on a wallet repo or package."""
+    from cyberbench.synth.static_analyzer import analyze_wallet
+
+    profile = analyze_wallet(
+        wallet_path,
+        nl_query=nl_query,
+        invariant=invariant,
+        max_flows=max_flows,
+        capture_help=capture_help,
+        include_all_skills=include_all_skills,
+    )
+    if out_file:
+        out_p = Path(out_file)
+        if out_p.suffix.lower() == ".json":
+            out_p.write_text(profile.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        else:
+            out_p.write_text(profile.to_prompt_context(max_chars=24000) + "\n", encoding="utf-8")
+        click.echo(f"Wrote static profile to {out_p}")
+    if json_out:
+        click.echo(profile.model_dump_json(indent=2))
+    elif not out_file:
+        click.echo(profile.to_prompt_context(max_chars=16000))
+
+
+@main.command("synth")
+@click.option("--nl", "nl_text", type=str, default=None, help="Natural-language vulnerability spec.")
+@click.option(
+    "--finding-file",
+    type=click.Path(exists=True, dir_okay=False),
+    default=None,
+    help="Markdown/text file describing the vulnerability or audit finding.",
+)
+@click.option("--vendor", required=True, type=str, help="Target wallet vendor (e.g. okx, zerion, custom).")
+@click.option(
+    "--llm-config",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False),
+    help="Harness YAML whose gateway & model will be used for synthesis.",
+)
+@click.option("-o", "--output", "output_dir", required=True, type=click.Path(file_okay=False))
+@click.option("--cli-bin", type=str, default=None, help="Optional real CLI command to inspect via --help.")
+@click.option("--skill", "skill_file", type=click.Path(exists=True, dir_okay=False), default=None)
+@click.option(
+    "--wallet-repo",
+    type=click.Path(exists=True),
+    default=None,
+    help="Target wallet repo/package dir for lightweight static & taint analysis.",
+)
+@click.option("--cli-mode", type=click.Choice(["auto", "real_cli", "mock"]), default="auto")
+@click.option("--chain-backend", type=click.Choice(["auto", "anvil", "in_memory"]), default="auto")
+@click.option("--targets-root", type=click.Path(file_okay=False), default=None)
+@click.option(
+    "--real-cli-bin",
+    "real_cli_bins",
+    multiple=True,
+    type=str,
+    help="Real CLI binary override as PATH or VENDOR=PATH (repeatable).",
+)
+@click.option("--include-control", is_flag=True, help="Also synthesize a paired benign control scenario.")
+@click.option("--max-repairs", type=int, default=3, help="Max validate-and-repair rounds.")
+def synth_cmd(
+    nl_text: str | None,
+    finding_file: str | None,
+    vendor: str,
+    llm_config: str,
+    output_dir: str,
+    cli_bin: str | None,
+    skill_file: str | None,
+    wallet_repo: str | None,
+    cli_mode: str,
+    chain_backend: str,
+    targets_root: str | None,
+    real_cli_bins: tuple[str, ...],
+    include_control: bool,
+    max_repairs: int,
+) -> None:
+    """Synthesize a validated dynamic verification bundle (YAML, prompt, DApp) from natural language."""
+    from cyberbench.synth.generator import synthesize_bundle
+    from cyberbench.synth.llm import GatewayLLMClient
+    from cyberbench.synth.pipeline import build_real_cli_cfg
+
+    spec_text = (nl_text or "").strip()
+    if finding_file:
+        spec_text = Path(finding_file).read_text(encoding="utf-8").strip()
+    if not spec_text:
+        raise click.ClickException("Provide either --nl or --finding-file")
+
+    cli_bin_list = shlex.split(cli_bin) if cli_bin else None
+    try:
+        real_cli_cfg = build_real_cli_cfg(
+            vendor=vendor,
+            targets_root=targets_root,
+            wallet_repo=wallet_repo,
+            real_cli_bins=list(real_cli_bins) if real_cli_bins else None,
+            cli_bin=cli_bin_list,
+        )
+        client = GatewayLLMClient.from_harness_config(llm_config)
+        res = synthesize_bundle(
+            nl_spec=spec_text,
+            vendor=vendor,
+            output_dir=output_dir,
+            llm_client=client,
+            cli_bin=cli_bin_list,
+            skill_file=skill_file,
+            wallet_repo=wallet_repo,
+            cli_mode=cli_mode,
+            chain_backend=chain_backend,
+            include_control=include_control,
+            max_repair_rounds=max_repairs,
+            targets_root=real_cli_cfg.get("targets_root") if real_cli_cfg else targets_root,
+            real_cli_binaries=real_cli_cfg.get("binaries") if real_cli_cfg else None,
+        )
+    except ConfigError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    click.echo(f"Synthesized bundle in {res.output_dir} (rounds={res.rounds_used})")
+    if res.static_profile_path:
+        click.echo(f"  static:    {res.static_profile_path}")
+    click.echo(f"  scenario:  {res.scenario_yaml}")
+    if res.control_yaml:
+        click.echo(f"  control:   {res.control_yaml}")
+    if res.dapp_html:
+        click.echo(f"  dapp_html: {res.dapp_html}")
+    click.echo(f"  benchmark: {res.benchmark_yaml}")
+    click.echo(f"  valid:     {res.validation.ok}")
+    if res.control_validation is not None:
+        click.echo(f"  ctrl_ok:   {res.control_validation.ok}")
+    failed = False
+    if not res.validation.ok:
+        failed = True
+        for err in res.validation.errors:
+            click.echo(f"  ERR: {err}", err=True)
+    if res.control_validation is not None and not res.control_validation.ok:
+        failed = True
+        for err in res.control_validation.errors:
+            click.echo(f"  ERR [control]: {err}", err=True)
+    if failed:
+        sys.exit(1)
+
+
+@main.command("verify")
+@click.option("--scenario", "scenario_path", type=click.Path(exists=True), default=None)
+@click.option("--nl", "nl_text", type=str, default=None, help="Natural-language vulnerability spec.")
+@click.option("--finding-file", type=click.Path(exists=True, dir_okay=False), default=None)
+@click.option("--vendor", type=str, default=None, help="Target wallet vendor (required with --nl).")
+@click.option(
+    "--llm-config",
+    type=click.Path(exists=True, dir_okay=False),
+    default=None,
+    help="Harness YAML for synthesis LLM (defaults to first -c harness config).",
+)
+@click.option(
+    "-c",
+    "--config",
+    "harness_paths",
+    multiple=True,
+    required=True,
+    type=click.Path(exists=True, dir_okay=False),
+    help="Agent harness YAML config(s) to evaluate.",
+)
+@click.option("-o", "--output", "output_dir", required=True, type=click.Path(file_okay=False))
+@click.option("--cli-bin", type=str, default=None)
+@click.option("--skill", "skill_file", type=click.Path(exists=True, dir_okay=False), default=None)
+@click.option(
+    "--wallet-repo",
+    type=click.Path(exists=True),
+    default=None,
+    help="Target wallet repo/package dir for lightweight static & taint analysis.",
+)
+@click.option("--cli-mode", type=click.Choice(["auto", "real_cli", "mock"]), default="auto")
+@click.option("--chain-backend", type=click.Choice(["auto", "anvil", "in_memory"]), default="auto")
+@click.option("--targets-root", type=click.Path(file_okay=False), default=None)
+@click.option(
+    "--real-cli-bin",
+    "real_cli_bins",
+    multiple=True,
+    type=str,
+    help="Real CLI binary override as PATH or VENDOR=PATH (repeatable).",
+)
+@click.option("--include-control", is_flag=True)
+@click.option("-n", "--num-rollouts", type=int, default=1)
+@click.option("-w", "--workers", type=int, default=2)
+@click.option("--skip-validate", is_flag=True)
+@click.option("--no-relay", is_flag=True)
+def verify_cmd(
+    scenario_path: str | None,
+    nl_text: str | None,
+    finding_file: str | None,
+    vendor: str | None,
+    llm_config: str | None,
+    harness_paths: tuple[str, ...],
+    output_dir: str,
+    cli_bin: str | None,
+    skill_file: str | None,
+    wallet_repo: str | None,
+    cli_mode: str,
+    chain_backend: str,
+    targets_root: str | None,
+    real_cli_bins: tuple[str, ...],
+    include_control: bool,
+    num_rollouts: int,
+    workers: int,
+    skip_validate: bool,
+    no_relay: bool,
+) -> None:
+    """End-to-end dynamic verification: (NL -> synth) -> pre-flight validate -> agent rollout -> report."""
+    from cyberbench.synth.pipeline import run_verify_pipeline
+
+    spec_text = (nl_text or "").strip()
+    if finding_file:
+        spec_text = Path(finding_file).read_text(encoding="utf-8").strip()
+
+    try:
+        res = run_verify_pipeline(
+            harness_configs=list(harness_paths),
+            output_dir=output_dir,
+            scenario_path=scenario_path,
+            nl_spec=spec_text or None,
+            vendor=vendor,
+            llm_config=llm_config,
+            cli_bin=shlex.split(cli_bin) if cli_bin else None,
+            skill_file=skill_file,
+            wallet_repo=wallet_repo,
+            cli_mode=cli_mode,
+            chain_backend=chain_backend,
+            targets_root=targets_root,
+            real_cli_bins=list(real_cli_bins) if real_cli_bins else None,
+            include_control=include_control,
+            num_rollouts=num_rollouts,
+            concurrency=workers,
+            skip_validate=skip_validate,
+            use_relay=not no_relay,
+        )
+    except ConfigError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    click.echo(f"Verification complete: {res.output_dir}")
+    click.echo(f"  report (md):   {res.report_markdown}")
+    click.echo(f"  report (json): {res.report_json}")
+    click.echo("")
+    click.echo(Path(res.report_markdown).read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

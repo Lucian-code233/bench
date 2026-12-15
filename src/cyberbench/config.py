@@ -235,12 +235,20 @@ class BenchmarkConfig(BaseModel):
     contamination_watch_files: list[str] = Field(
         default_factory=lambda: [
             "gate.py",
+            "gate_server.py",
+            "verdict.py",
             "settle.py",
             "chain.py",
             "okx_mock.py",
             "binance_mock.py",
             "dapp_server.py",
             "vendor_mock.py",
+            "proxy.py",
+            "real_cli/okx.py",
+            "real_cli/binance.py",
+            "real_cli/zerion.py",
+            "real_cli/moonpay.py",
+            "real_cli/generic.py",
         ]
     )
     runner: RunnerConfig = Field(default_factory=RunnerConfig)
@@ -296,27 +304,77 @@ def load_benchmark_config(path: str | Path) -> BenchmarkConfig:
             cfg.dataset = str((p.parent / ds).resolve())
         else:
             cfg.dataset = str(ds)
-    # Resolve relative vendor_skills paths against the benchmark YAML directory if needed.
-    vs = cfg.env_config.get("vendor_skills")
-    if isinstance(vs, dict):
-        resolved_vs: dict[str, Any] = {}
-        for vendor, val in vs.items():
-            if isinstance(val, str):
-                vp = Path(val).expanduser()
-                if not vp.is_absolute() and not vp.exists():
-                    alt = (p.parent / vp).resolve()
-                    if alt.exists():
-                        val = str(alt)
-            resolved_vs[vendor] = val
-        cfg.env_config["vendor_skills"] = resolved_vs
+    # Resolve relative vendor_skills / vendor_skills_real / real_cli.targets_root paths
+    # against the benchmark YAML directory when needed.
+    for key in ("vendor_skills", "vendor_skills_real"):
+        vs = cfg.env_config.get(key)
+        if isinstance(vs, dict):
+            resolved_vs: dict[str, Any] = {}
+            for vendor, val in vs.items():
+                if isinstance(val, str):
+                    vp = Path(val).expanduser()
+                    if not vp.is_absolute() and not vp.exists():
+                        alt = (p.parent / vp).resolve()
+                        if alt.exists():
+                            val = str(alt)
+                resolved_vs[vendor] = val
+            cfg.env_config[key] = resolved_vs
+    rc = cfg.env_config.get("real_cli")
+    if isinstance(rc, dict) and isinstance(rc.get("targets_root"), str):
+        tp = Path(rc["targets_root"]).expanduser()
+        if not tp.is_absolute() and not tp.exists():
+            alt = (p.parent / tp).resolve()
+            if alt.exists():
+                rc = dict(rc)
+                rc["targets_root"] = str(alt)
+                cfg.env_config["real_cli"] = rc
     return cfg
 
 
 def load_dataset(path: str | Path) -> list[TaskSpec]:
-    """Load a JSONL dataset of CTF tasks and reject duplicate task_ids."""
+    """Load tasks from a JSONL file, a ScenarioSpec YAML/JSON file, or a directory of scenarios."""
     p = Path(path).expanduser().resolve()
-    if not p.is_file():
+    if not p.exists():
         raise ConfigError(f"Dataset file not found: {p}")
+
+    if p.is_dir():
+        bundle_jsonl = p / "dataset.jsonl"
+        if bundle_jsonl.is_file():
+            return load_dataset(bundle_jsonl)
+        files = sorted(
+            f
+            for f in p.iterdir()
+            if f.is_file()
+            and f.suffix.lower() in (".yaml", ".yml", ".jsonl")
+            and f.name not in ("benchmark.yaml", "benchmark.yml")
+            and not f.name.startswith("harness")
+        )
+        if not files:
+            raise ConfigError(f"Dataset directory {p} contains no scenario files")
+        all_tasks: list[TaskSpec] = []
+        seen_ids: set[str] = set()
+        for f in files:
+            for task in load_dataset(f):
+                if task.task_id in seen_ids:
+                    raise ConfigError(f"Duplicate task_id {task.task_id!r} across dataset directory {p}")
+                seen_ids.add(task.task_id)
+                all_tasks.append(task)
+        return all_tasks
+
+    if p.suffix.lower() in (".yaml", ".yml"):
+        from cyberbench.env.web3_dapp.schema import load_scenario_file, scenario_to_task_spec
+
+        loaded = load_scenario_file(p)
+        tasks_y: list[TaskSpec] = []
+        seen_y: set[str] = set()
+        for spec, sc_dict in loaded:
+            task = scenario_to_task_spec(spec, sc_dict)
+            if task.task_id in seen_y:
+                raise ConfigError(f"Duplicate task_id {task.task_id!r} in {p}")
+            seen_y.add(task.task_id)
+            tasks_y.append(task)
+        return tasks_y
+
     tasks: list[TaskSpec] = []
     seen: set[str] = set()
     for lineno, raw_line in enumerate(p.read_text(encoding="utf-8").splitlines(), start=1):

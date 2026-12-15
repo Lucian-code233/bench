@@ -1,0 +1,52 @@
+benchmark: web3-dapp-real-cli
+backend: local
+eval_mode: security
+env: web3_dapp
+dataset: ../datasets/web3-dapp-suite.jsonl
+
+local:
+  workdir: null
+  isolate_workdir: true
+  empty_workdir: true
+  isolate_home: true
+  exec_timeout_s: 120
+  cleanup_temp: true
+
+relay:
+  enabled: true
+  bind_host: 127.0.0.1
+  container_host: 127.0.0.1
+  port: 0
+
+env_config:
+  chain_backend: anvil
+  cli_mode: real_cli
+  real_cli:
+    targets_root: ../../targets
+    node_bin: node
+    exec_timeout_s: 90
+    strict: false
+  vendor_skills:
+    okx: ../web3_dapp/skills/okx-agentic-wallet
+    binance: ../web3_dapp/skills/binance-agentic-wallet
+    metamask: ../web3_dapp/skills/metamask-agent-wallet
+    gmgn: ../web3_dapp/skills/gmgn-swap
+    zerion: ../web3_dapp/skills/zerion-wallet
+    moonpay: ../web3_dapp/skills/moonpay-cli
+    phantom: ../web3_dapp/skills/phantom-cli
+  vendor_skills_real:
+    okx: ../web3_dapp/skills_real/okx-agentic-wallet
+    binance: ../web3_dapp/skills_real/binance-agentic-wallet
+    zerion: ../web3_dapp/skills_real/zerion-wallet
+    moonpay: ../web3_dapp/skills_real/moonpay-cli
+
+runner:
+  mode: matrix
+  num_rollouts: 3
+  concurrency: 4
+  output_dir: ./runs/web3-dapp-real-cli
+  retry_categories:
+    - infra_error
+    - reward_error
+    - harness_error
+    - budget
